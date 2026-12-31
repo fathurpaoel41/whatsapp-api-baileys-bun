@@ -21,6 +21,7 @@ const envSchema = z.object({
   DATABASE_URL: z.string().optional().default(''),
   DB_HOST: z.string().default('localhost'),
   DB_PORT: z.coerce.number().int().min(1).max(65535).default(5432),
+  DB_USERNAME: z.string().optional().default(''),
   DB_USER: z.string().default('postgres'),
   DB_PASSWORD: z.string().default('postgres'),
   DB_NAME: z.string().default('whatsapp_api_db'),
@@ -47,7 +48,7 @@ export function buildDatabaseUrl(config: EnvConfig = env): string {
     return directUrl;
   }
 
-  const user = encodeURIComponent(config.DB_USER);
+  const user = encodeURIComponent(config.DB_USERNAME?.trim() || config.DB_USER);
   const password = encodeURIComponent(config.DB_PASSWORD);
   const host = config.DB_HOST;
   const port = config.DB_PORT;
