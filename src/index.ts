@@ -26,7 +26,9 @@ const server = Bun.serve({
 logger.info(
   {
     url: `http://${env.HOST === '0.0.0.0' ? 'localhost' : env.HOST}:${server.port}`,
+    dashboard: `http://localhost:${server.port}/dashboard`,
     docs: `http://localhost:${server.port}/docs`,
+    swagger: `http://localhost:${server.port}/swagger`,
     health: `http://localhost:${server.port}/health`,
   },
   'Server listening',

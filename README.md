@@ -1,6 +1,6 @@
 # WhatsApp Multi-Session API (Bun JS + Baileys v7 + PostgreSQL)
 
-Gateway HTTP & Webhook WhatsApp **multi-session dinamis tanpa batas** yang dibangun dengan **Bun JS**, **Baileys v7**, **Hono v4**, **Zod**, **OpenAPI 3.1 + Scalar Docs**, dan **PostgreSQL (Drizzle ORM)**.
+Gateway HTTP & Webhook WhatsApp **multi-session dinamis tanpa batas** yang dibangun dengan **Bun JS**, **Baileys v7**, **Hono v4**, **Zod**, **OpenAPI 3.1 + Swagger UI**, dan **PostgreSQL (Drizzle ORM)**.
 
 Cocok digunakan sebagai microservice WhatsApp mandiri untuk SaaS, aplikasi undangan digital (seperti **Invoo**), CRM, maupun sistem notifikasi internal.
 
@@ -14,7 +14,7 @@ Cocok digunakan sebagai microservice WhatsApp mandiri untuk SaaS, aplikasi undan
 - **Auto-Restore & Lifecycle Andal** — Otomatis memulihkan sesi aktif saat boot (`WA_AUTO_RESTORE_ON_BOOT=true`), menangani `DisconnectReason.restartRequired` (`515`) dan `DisconnectReason.loggedOut` (`401`) dengan benar.
 - **QR Code & Pairing Code 8 Digit** — Karena `printQRInTerminal` sudah dihapus di Baileys v7, QR tersedia via endpoint JSON (`qrDataUrl`), gambar PNG (`image`), halaman browser siap scan (`html`), serta opsi Pairing Code 8 digit.
 - **Real-Time SSE & Webhook Terverifikasi** — Streaming event real-time lewat Server-Sent Events (`/events`) dan webhook async dengan signature **HMAC-SHA256** serta mekanisme retry otomatis hingga 3x (`1s`, `5s`, `15s`).
-- **OpenAPI 3.1 & Scalar UI Interaktif** — Dokumentasi interaktif otomatis di `/docs` dan spesifikasi JSON di `/openapi.json`.
+- **OpenAPI 3.1 & Swagger UI Interaktif** — Dokumentasi interaktif otomatis di `/docs` (alias `/swagger`) dan spesifikasi JSON di `/openapi.json`.
 - **Lazy Database Connection** — Endpoint `/health`, `/docs`, dan `/openapi.json` tetap berjalan normal meskipun PostgreSQL belum dihubungkan atau sedang disiapkan.
 - **Auth Fleksibel** — Mendukung `MASTER_API_KEY` (dari `.env`) maupun API key per layanan/tenant yang tersimpan di database (`wapi_live_...`).
 
@@ -29,6 +29,7 @@ whatsapp-api/
 ├── tsconfig.json                # Konfigurasi TypeScript
 ├── drizzle/                     # File migrasi SQL PostgreSQL (siap di-migrate / import manual)
 ├── docs/
+│   ├── API_CURL_REFERENCE.md    # Cheat sheet curl siap pakai untuk semua endpoint
 │   ├── DATABASE.md              # Spesifikasi 5 tabel PostgreSQL, ER diagram, & setup DB
 │   └── INVOO_INTEGRATION_GUIDE.md # Blueprint integrasi ke Invoo (NestJS + Next.js)
 └── src/
@@ -37,7 +38,7 @@ whatsapp-api/
     │   └── env.ts               # Validasi env dengan Zod & builder DATABASE_URL
     ├── db/                      # Koneksi lazy PostgreSQL, schema Drizzle, & migrator
     ├── middleware/              # Autentikasi API Key (Master / DB-backed)
-    ├── routes/                  # Route HTTP Hono & definisi OpenAPI/Scalar
+    ├── routes/                  # Route HTTP Hono & definisi OpenAPI/Swagger UI
     ├── types/
     │   └── contracts.ts         # Kontrak tipe TypeScript bersama
     ├── utils/
@@ -130,8 +131,9 @@ bun run dev
 ```
 
 Server akan berjalan di `http://localhost:3100`. Cek segera:
+- Web Dashboard & Monitoring: `http://localhost:3100/dashboard` (redirect default dari `/`)
 - Health Check: `http://localhost:3100/health`
-- Dokumentasi Interaktif (Scalar): `http://localhost:3100/docs`
+- Dokumentasi Interaktif (Swagger UI): `http://localhost:3100/docs` (alias `/swagger`)
 - Spesifikasi OpenAPI 3.1: `http://localhost:3100/openapi.json`
 
 ### 5. Build, Type-Check, Start Produksi, & Test
@@ -163,7 +165,39 @@ Jenis API key:
 1. **Master Key** — Nilai `MASTER_API_KEY` dari `.env`. Memiliki akses penuh termasuk manajemen API key (`/api/v1/api-keys`).
 2. **DB-Backed API Key** — Key berformat `wapi_live_...` yang dibuat melalui `POST /api/v1/api-keys` (disimpan sebagai hash SHA-256 di tabel `wa_api_keys`). Cocok untuk aplikasi klien seperti Invoo BE atau microservice lain agar Master Key tidak tersebar.
 
-> Endpoint publik yang **tidak** memerlukan API key: `GET /health`, `GET /openapi.json`, dan `GET /docs`.
+> Endpoint publik yang **tidak** memerlukan API key: `GET /health`, `GET /openapi.json`, `GET /docs`, dan `GET /swagger`.
+
+---
+
+## Web Dashboard & Monitoring (`/dashboard`)
+
+Proyek ini dilengkapi antarmuka web bawaan untuk memantau seluruh sesi WhatsApp, trafik pesan, dan kesehatan server secara visual tanpa perlu memasang frontend terpisah.
+
+### Cara Mengakses & Login
+
+1. Pastikan server berjalan (`bun run dev` atau `bun run start`).
+2. Buka **`http://localhost:3100/dashboard`** di browser (mengakses `/` secara otomatis me-redirect ke `/dashboard`).
+3. Login menggunakan **`MASTER_API_KEY`** dari `.env` atau DB-backed API key berformat **`wapi_live_...`**.
+
+### Fitur Monitoring Real-Time
+
+Dashboard melakukan **auto-refresh setiap 5 detik** dan menampilkan:
+- **Ringkasan Sesi & Pesan** — Jumlah sesi aktif/terhubung serta total pesan **terkirim**, **masuk**, dan **gagal**.
+- **Grafik Trafik Multi-Sesi** — Pilihan rentang waktu **`24 Jam`** atau **`7 Hari`**, dengan dua mode tampilan:
+  - **Breakdown Multi-Sesi** (melihat kontribusi trafik tiap sesi secara berdampingan)
+  - **Terkirim vs Masuk** (membandingkan volume outbound vs inbound)
+- **Perbandingan Per Sesi** — Ringkasan performa dan total pesan untuk masing-masing sesi WhatsApp.
+- **Monitoring RAM Real-Time** — Memantau penggunaan **RAM proses Bun (`RSS` & `Heap`)** dan **RAM server host** lengkap dengan riwayat pemakaian terkini.
+
+### Tambah & Manajemen Sesi
+
+- **Halaman `+ Tambah Sesi Baru`** — Menambah sesi WhatsApp baru secara terus-menerus tanpa restart server, mendukung penautan perangkat via **Scan QR Code** maupun **Pairing Code 8 digit**.
+- **Manajemen Sesi** — Kontrol langsung untuk setiap sesi: **QR/Pairing ulang**, **Tes Kirim Pesan**, **Restart**, **Disconnect**, **Logout**, dan **Hapus** sesi.
+
+### Tab ke-4: `API Keys (+ Add API)`
+
+- **Kelola API Key untuk Aplikasi/Tim Mana Saja** — Tersedia tab khusus **`API Keys`** (dengan `MASTER_API_KEY`) untuk membuat API Key baru melalui form **`+ Add API`**, lengkap dengan kolom **Name**, **Owner** (menentukan API Key untuk siapa/aplikasi mana, mis. `"Invoo Backend Production"`), **Description**, dan **Tenant Scope** (`null` = akses multi-tenant semua sesi).
+- **Salin Key & Contoh `curl` Sekali Tampil** — Setelah key dibuat, nilai `wapi_live_...` beserta snippet `curl` siap pakai langsung ditampilkan satu kali untuk disalin, plus aksi edit metadata, nonaktifkan (*revoke*), atau hapus permanen.
 
 ---
 
@@ -182,7 +216,7 @@ export API_KEY="ganti-dengan-secret-panjang-minimal-32-karakter"
 curl -s "$BASE_URL/health" | jq
 ```
 
-Buka dokumentasi Scalar di browser: `http://localhost:3100/docs`
+Buka dokumentasi Swagger UI di browser: `http://localhost:3100/docs` (alias `/swagger`)
 
 ### 2. Buat Sesi WhatsApp (Sesi 1, Sesi 2, Sesi 3, dst.)
 
@@ -266,7 +300,7 @@ curl -s "$BASE_URL/api/v1/sessions/session-1/qr?format=image" \
 
 # Format HTML (buka langsung di browser untuk scan)
 # URL: http://localhost:3100/api/v1/sessions/session-1/qr?format=html
-# (Gunakan browser extension / proxy auth header atau uji via Scalar /docs)
+# (Gunakan browser extension / proxy auth header atau uji via Swagger UI /docs)
 ```
 
 ### 5. Tautkan Perangkat: Pairing Code 8 Digit
@@ -439,11 +473,16 @@ curl -X DELETE "$BASE_URL/api/v1/api-keys/<api_key_id>" -H "X-Api-Key: $API_KEY"
 | Method | Path | Auth | Deskripsi |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/health` | Publik | Status server & kesehatan koneksi DB |
+| `GET` | `/dashboard` | Publik (UI Login) | Web Dashboard & Monitoring real-time |
 | `GET` | `/openapi.json` | Publik | Spesifikasi OpenAPI 3.1 JSON |
-| `GET` | `/docs` | Publik | UI dokumentasi interaktif Scalar |
-| `POST` | `/api/v1/api-keys` | Master Key | Membuat DB-backed API key (`wapi_live_...`) |
-| `GET` | `/api/v1/api-keys` | Master Key | Melihat daftar API key |
-| `DELETE` | `/api/v1/api-keys/:id` | Master Key | Menghapus API key |
+| `GET` | `/docs` | Publik | UI dokumentasi interaktif Swagger UI |
+| `GET` | `/swagger` | Publik | Alias UI dokumentasi interaktif Swagger UI |
+| `GET` | `/api/v1/dashboard/overview` | API Key | Ringkasan sesi, metrik pesan, RAM proses Bun/host, & CPU |
+| `GET` | `/api/v1/dashboard/traffic?range=24h\|7d&sessionId=` | API Key | Data grafik trafik multi-sesi & perbandingan per sesi |
+| `POST` | `/api/v1/api-keys` | Master Key | Membuat DB-backed API key (`wapi_live_...`, opsional `owner`, `description`, `tenantScope`) |
+| `GET` | `/api/v1/api-keys` | Master Key | Melihat daftar API key beserta metadata pemilik |
+| `PATCH` | `/api/v1/api-keys/:id` | Master Key | Memperbarui metadata atau status aktif API key |
+| `DELETE` | `/api/v1/api-keys/:id?permanent=true` | Master Key | Soft-revoke API key (default) atau hapus permanen jika `permanent=true` |
 | `POST` | `/api/v1/sessions` | API Key | Membuat sesi WhatsApp baru |
 | `GET` | `/api/v1/sessions?tenantId=&status=` | API Key | Daftar sesi (opsional filter) |
 | `GET` | `/api/v1/sessions/:sessionId` | API Key | Detail status sesi |
@@ -509,5 +548,6 @@ Pengiriman webhook dijalankan **secara asynchronous** agar tidak memblokir event
 
 ## Dokumentasi Terkait
 
+- [docs/API_CURL_REFERENCE.md](./docs/API_CURL_REFERENCE.md) — Referensi `curl` siap salin untuk seluruh endpoint HTTP, SSE, dan verifikasi webhook.
 - [docs/DATABASE.md](./docs/DATABASE.md) — Spesifikasi 5 tabel PostgreSQL, ER diagram, estimasi kapasitas, & panduan koneksi DB sendiri.
 - [docs/INVOO_INTEGRATION_GUIDE.md](./docs/INVOO_INTEGRATION_GUIDE.md) — Blueprint arsitektur integrasi ke Invoo (NestJS + Next.js).

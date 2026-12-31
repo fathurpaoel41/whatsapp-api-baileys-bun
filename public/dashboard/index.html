@@ -1,0 +1,943 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>WA Gateway — Multi-Session Baileys Monitor</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="/dashboard/styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" defer></script>
+  <script src="/dashboard/app.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar (Desktop) -->
+    <aside class="sidebar" aria-label="Navigasi Dashboard">
+      <div class="sidebar-brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <span class="brand-title">WA Gateway</span>
+          <span class="brand-subtitle">Multi-Session Baileys Monitor</span>
+        </div>
+      </div>
+
+      <nav class="nav-list" role="tablist" aria-label="Menu Utama">
+        <button
+          type="button"
+          class="nav-item active"
+          role="tab"
+          aria-selected="true"
+          data-tab="overview"
+        >
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="7" height="7" rx="1"/>
+            <rect x="14" y="3" width="7" height="7" rx="1"/>
+            <rect x="14" y="14" width="7" height="7" rx="1"/>
+            <rect x="3" y="14" width="7" height="7" rx="1"/>
+          </svg>
+          <span>Ringkasan &amp; Monitoring</span>
+        </button>
+
+        <button
+          type="button"
+          class="nav-item"
+          role="tab"
+          aria-selected="false"
+          data-tab="sessions"
+        >
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="5" y="2" width="14" height="20" rx="2" ry="2"/>
+            <line x1="12" y1="18" x2="12.01" y2="18"/>
+          </svg>
+          <span>Manajemen Sesi</span>
+          <span class="nav-badge" id="navSessionCount">0</span>
+        </button>
+
+        <button
+          type="button"
+          class="nav-item nav-item-cta"
+          role="tab"
+          aria-selected="false"
+          data-tab="add-session"
+        >
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="12" y1="5" x2="12" y2="19"/>
+            <line x1="5" y1="12" x2="19" y2="12"/>
+          </svg>
+          <span>+ Tambah Sesi Baru</span>
+        </button>
+
+        <button
+          type="button"
+          class="nav-item"
+          role="tab"
+          aria-selected="false"
+          data-tab="api-keys"
+        >
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/>
+          </svg>
+          <span>API Keys (+ Add API)</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="sidebar-meta-row">
+          <span class="meta-label">Runtime</span>
+          <span class="meta-val" id="sidebarBunVersion">Bun —</span>
+        </div>
+        <div class="sidebar-meta-row">
+          <span class="meta-label">Terakhir Update</span>
+          <span class="meta-val" id="lastUpdatedLabel">—</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Area -->
+    <div class="main-area">
+      <!-- Top Bar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <div class="mobile-brand">
+            <div class="brand-icon brand-icon-sm" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>
+              </svg>
+            </div>
+            <div>
+              <div class="mobile-brand-title">WA Gateway</div>
+              <div class="mobile-brand-sub">Multi-Session Baileys Monitor</div>
+            </div>
+          </div>
+
+          <div class="page-heading">
+            <h1 id="pageTitle">Ringkasan &amp; Monitoring</h1>
+          </div>
+
+          <div class="status-pill status-pill-loading" id="dbStatusPill" aria-live="polite">
+            <span class="status-dot"></span>
+            <span id="dbStatusText">Memuat...</span>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <label class="toggle-chip" title="Perbarui data otomatis setiap 5 detik">
+            <input type="checkbox" id="autoRefreshToggle" checked />
+            <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
+            <span class="toggle-label">Auto-refresh 5 dtk</span>
+          </label>
+
+          <button type="button" class="btn btn-secondary btn-sm" id="manualRefreshBtn">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="23 4 23 10 17 10"/>
+              <polyline points="1 20 1 14 7 14"/>
+              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+            </svg>
+            <span>Segarkan</span>
+          </button>
+
+          <button type="button" class="btn btn-secondary btn-sm" id="openApiKeyBtn">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/>
+            </svg>
+            <span>API Key</span>
+          </button>
+
+          <a class="btn btn-ghost btn-sm" href="/docs" target="_blank" rel="noopener noreferrer">
+            <span>Swagger Docs</span>
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
+              <polyline points="15 3 21 3 21 9"/>
+              <line x1="10" y1="14" x2="21" y2="3"/>
+            </svg>
+          </a>
+        </div>
+      </header>
+
+      <!-- Mobile Navigation Tabs -->
+      <nav class="mobile-nav" aria-label="Navigasi Mobile">
+        <button type="button" class="mobile-nav-item active" data-tab="overview">
+          Ringkasan &amp; Monitoring
+        </button>
+        <button type="button" class="mobile-nav-item" data-tab="sessions">
+          Manajemen Sesi
+        </button>
+        <button type="button" class="mobile-nav-item mobile-nav-cta" data-tab="add-session">
+          + Tambah Sesi Baru
+        </button>
+        <button type="button" class="mobile-nav-item" data-tab="api-keys">
+          API Keys (+ Add API)
+        </button>
+      </nav>
+
+      <!-- Main Content -->
+      <main class="content">
+        <!-- TAB 1: Ringkasan & Monitoring -->
+        <section class="tab-panel active" id="tab-overview" role="tabpanel">
+          <!-- KPI Grid -->
+          <div class="kpi-grid">
+            <!-- KPI 1: Sesi WhatsApp Aktif -->
+            <article class="card kpi-card">
+              <div class="kpi-head">
+                <span class="kpi-title">Sesi WhatsApp Aktif</span>
+                <span class="kpi-icon kpi-icon-emerald" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
+                    <polyline points="22 4 12 14.01 9 11.01"/>
+                  </svg>
+                </span>
+              </div>
+              <div class="kpi-value" id="kpiSessionsValue">0 / 0</div>
+              <div class="chip-group" id="kpiSessionsChips">
+                <span class="chip chip-blue">QR: 0</span>
+                <span class="chip chip-amber">Connecting: 0</span>
+                <span class="chip chip-rose">Disconnected: 0</span>
+                <span class="chip chip-slate">Logged Out: 0</span>
+              </div>
+            </article>
+
+            <!-- KPI 2: Total Pesan Terkirim -->
+            <article class="card kpi-card">
+              <div class="kpi-head">
+                <span class="kpi-title">Total Pesan Terkirim</span>
+                <span class="kpi-icon kpi-icon-sky" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <line x1="22" y1="2" x2="11" y2="13"/>
+                    <polygon points="22 2 15 22 11 13 2 9 22 2"/>
+                  </svg>
+                </span>
+              </div>
+              <div class="kpi-value" id="kpiMessagesValue">0</div>
+              <div class="kpi-meta-grid">
+                <span id="kpiMsg24h">24 Jam: +0</span>
+                <span id="kpiMsgDelivered">Terkirim/Dibaca: 0</span>
+                <span id="kpiMsgFailed" class="text-rose">Gagal: 0</span>
+                <span id="kpiMsgInbound" class="text-sky">Masuk: 0</span>
+              </div>
+            </article>
+
+            <!-- KPI 3: RAM Proses (Bun) -->
+            <article class="card kpi-card">
+              <div class="kpi-head">
+                <span class="kpi-title">RAM Proses (Bun)</span>
+                <span class="kpi-icon kpi-icon-emerald" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="4" y="4" width="16" height="16" rx="2"/>
+                    <rect x="9" y="9" width="6" height="6"/>
+                    <line x1="9" y1="1" x2="9" y2="4"/>
+                    <line x1="15" y1="1" x2="15" y2="4"/>
+                    <line x1="9" y1="20" x2="9" y2="23"/>
+                    <line x1="15" y1="20" x2="15" y2="23"/>
+                    <line x1="20" y1="9" x2="23" y2="9"/>
+                    <line x1="20" y1="14" x2="23" y2="14"/>
+                    <line x1="1" y1="9" x2="4" y2="9"/>
+                    <line x1="1" y1="14" x2="4" y2="14"/>
+                  </svg>
+                </span>
+              </div>
+              <div class="kpi-value" id="kpiBunRssValue">0 MB</div>
+              <div class="progress-wrap">
+                <div class="progress-bar">
+                  <div class="progress-fill" id="kpiHeapProgress" style="width: 0%"></div>
+                </div>
+                <div class="progress-caption" id="kpiHeapCaption">Heap 0 / 0 MB</div>
+              </div>
+              <div class="kpi-meta-grid">
+                <span id="kpiBuffers">Buffers: 0 MB</span>
+                <span id="kpiAvgRss">~- MB / sesi aktif</span>
+              </div>
+            </article>
+
+            <!-- KPI 4: RAM Server & Sistem -->
+            <article class="card kpi-card">
+              <div class="kpi-head">
+                <span class="kpi-title">RAM Server &amp; Sistem</span>
+                <span class="kpi-icon kpi-icon-violet" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="2" y="2" width="20" height="8" rx="2" ry="2"/>
+                    <rect x="2" y="14" width="20" height="8" rx="2" ry="2"/>
+                    <line x1="6" y1="6" x2="6.01" y2="6"/>
+                    <line x1="6" y1="18" x2="6.01" y2="18"/>
+                  </svg>
+                </span>
+              </div>
+              <div class="kpi-value">
+                <span id="kpiHostRamPercent">0%</span>
+                <span class="kpi-value-sub" id="kpiHostRamDetail">0 / 0 MB</span>
+              </div>
+              <div class="kpi-meta-grid">
+                <span id="kpiCpuInfo">CPU - core (load -)</span>
+                <span id="kpiUptime">Uptime: -</span>
+                <span id="kpiBunVersion">Bun v-</span>
+              </div>
+            </article>
+          </div>
+
+          <!-- Chart 1: Trafik Pesan Multi-Sesi -->
+          <article class="card chart-card">
+            <div class="card-header chart-header">
+              <div>
+                <h2 class="card-title">Trafik Pesan Multi-Sesi</h2>
+                <p class="card-subtitle" id="trafficChartSubtitle">Volume pesan per waktu lintas seluruh sesi</p>
+              </div>
+              <div class="chart-controls">
+                <div class="segmented" role="group" aria-label="Rentang waktu">
+                  <button type="button" class="seg-btn active" data-range="24h">24 Jam</button>
+                  <button type="button" class="seg-btn" data-range="7d">7 Hari</button>
+                </div>
+
+                <div class="segmented" role="group" aria-label="Mode tampilan">
+                  <button type="button" class="seg-btn active" data-mode="multi">Breakdown Multi-Sesi</button>
+                  <button type="button" class="seg-btn" data-mode="direction">Terkirim vs Masuk</button>
+                </div>
+
+                <select class="select-input select-sm" id="trafficSessionFilter" aria-label="Filter Sesi Trafik">
+                  <option value="">Semua Sesi</option>
+                </select>
+              </div>
+            </div>
+            <div class="chart-body chart-body-lg">
+              <canvas id="trafficChart"></canvas>
+              <div class="chart-empty-note hidden" id="trafficEmptyNote">
+                Belum ada trafik pesan pada rentang waktu ini.
+              </div>
+              <div class="chart-fallback hidden" id="trafficChartFallback">
+                Grafik tidak dapat dimuat (Chart.js CDN tidak tersedia / offline).
+              </div>
+            </div>
+          </article>
+
+          <!-- Charts Row (2-col) -->
+          <div class="charts-row">
+            <!-- Chart 2: Monitoring RAM Real-Time -->
+            <article class="card chart-card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Monitoring RAM Real-Time</h2>
+                  <p class="card-subtitle">Riwayat pemakaian RSS &amp; Heap Used proses Bun</p>
+                </div>
+                <span class="legend-inline">
+                  <span class="legend-dot dot-emerald"></span>RSS MB
+                  <span class="legend-dot dot-sky"></span>Heap Used MB
+                </span>
+              </div>
+              <div class="chart-body">
+                <canvas id="ramChart"></canvas>
+                <div class="chart-fallback hidden" id="ramChartFallback">
+                  Grafik tidak dapat dimuat (Chart.js CDN tidak tersedia / offline).
+                </div>
+              </div>
+            </article>
+
+            <!-- Chart 3: Perbandingan Trafik per Sesi -->
+            <article class="card chart-card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Perbandingan Trafik per Sesi</h2>
+                  <p class="card-subtitle">Akumulasi pesan terkirim, masuk, dan gagal</p>
+                </div>
+              </div>
+              <div class="chart-body">
+                <canvas id="perSessionChart"></canvas>
+                <div class="chart-empty-note hidden" id="perSessionEmptyNote">
+                  Belum ada data perbandingan sesi pada rentang waktu ini.
+                </div>
+                <div class="chart-fallback hidden" id="perSessionChartFallback">
+                  Grafik tidak dapat dimuat (Chart.js CDN tidak tersedia / offline).
+                </div>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <!-- TAB 2: Manajemen Sesi -->
+        <section class="tab-panel" id="tab-sessions" role="tabpanel">
+          <div class="card">
+            <div class="toolbar">
+              <div class="toolbar-filters">
+                <div class="search-wrap">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="11" cy="11" r="8"/>
+                    <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                  </svg>
+                  <input
+                    type="search"
+                    id="sessionSearchInput"
+                    class="text-input"
+                    placeholder="Cari session ID / label / nomor..."
+                  />
+                </div>
+
+                <select class="select-input" id="sessionStatusFilter" aria-label="Filter Status Sesi">
+                  <option value="">Semua Status</option>
+                  <option value="CONNECTED">CONNECTED</option>
+                  <option value="QR_READY">QR_READY</option>
+                  <option value="PAIRING_CODE_READY">PAIRING_CODE_READY</option>
+                  <option value="CONNECTING">CONNECTING</option>
+                  <option value="DISCONNECTED">DISCONNECTED</option>
+                  <option value="LOGGED_OUT">LOGGED_OUT</option>
+                </select>
+              </div>
+
+              <button type="button" class="btn btn-primary" id="gotoAddSessionBtn">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="12" y1="5" x2="12" y2="19"/>
+                  <line x1="5" y1="12" x2="19" y2="12"/>
+                </svg>
+                <span>+ Tambah Sesi Baru</span>
+              </button>
+            </div>
+
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Session ID &amp; Label</th>
+                    <th>Tenant</th>
+                    <th>Nomor WA / Nama</th>
+                    <th>Status</th>
+                    <th>Pesan (Kirim / Masuk / Gagal)</th>
+                    <th class="th-actions">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody id="sessionsTableBody">
+                  <tr>
+                    <td colspan="6" class="table-empty">Memuat daftar sesi...</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 3: + Tambah Sesi Baru -->
+        <section class="tab-panel" id="tab-add-session" role="tabpanel">
+          <div class="add-session-grid">
+            <!-- Left Form -->
+            <div class="card form-card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Buat Sesi WhatsApp Baru</h2>
+                  <p class="card-subtitle">Daftarkan nomor baru dan hubungkan menggunakan QR Code atau Pairing Code 8 digit.</p>
+                </div>
+              </div>
+
+              <form id="createSessionForm" novalidate>
+                <div class="field">
+                  <label for="newSessionId">Session ID <span class="req">*</span></label>
+                  <div class="input-with-btn">
+                    <input
+                      type="text"
+                      id="newSessionId"
+                      name="sessionId"
+                      class="text-input mono"
+                      placeholder="contoh: sesi_cs_1"
+                      pattern="^[a-zA-Z0-9_-]{3,100}$"
+                      maxlength="100"
+                      required
+                    />
+                    <button type="button" class="btn btn-secondary" id="randomizeSessionIdBtn">Acak ID</button>
+                  </div>
+                  <p class="field-hint">Hanya huruf, angka, garis bawah (_), atau tanda hubung (-), panjang 3–100 karakter.</p>
+                  <p class="field-error hidden" id="newSessionIdError"></p>
+                </div>
+
+                <div class="form-row-2">
+                  <div class="field">
+                    <label for="newSessionLabel">Label Sesi <span class="opt">(opsional)</span></label>
+                    <input
+                      type="text"
+                      id="newSessionLabel"
+                      name="label"
+                      class="text-input"
+                      placeholder="CS Toko Utama"
+                      maxlength="120"
+                    />
+                  </div>
+                  <div class="field">
+                    <label for="newTenantId">Tenant ID <span class="opt">(opsional)</span></label>
+                    <input
+                      type="text"
+                      id="newTenantId"
+                      name="tenantId"
+                      class="text-input"
+                      placeholder="invoo_user_1"
+                      maxlength="100"
+                    />
+                  </div>
+                </div>
+
+                <div class="field">
+                  <span class="field-label-text">Metode Login</span>
+                  <div class="segmented segmented-full" role="radiogroup" aria-label="Metode Login">
+                    <label class="seg-radio active" id="methodQrLabel">
+                      <input type="radio" name="authMethod" value="qr" checked />
+                      <span>Scan QR Code</span>
+                    </label>
+                    <label class="seg-radio" id="methodPairLabel">
+                      <input type="radio" name="authMethod" value="pairing_code" />
+                      <span>Pairing Code 8 Digit</span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="field hidden" id="newPhoneNumberGroup">
+                  <label for="newPhoneNumber">Nomor WhatsApp <span class="req">*</span></label>
+                  <input
+                    type="tel"
+                    id="newPhoneNumber"
+                    name="phoneNumber"
+                    class="text-input mono"
+                    placeholder="6281234567890"
+                    maxlength="30"
+                  />
+                  <p class="field-hint">Gunakan format internasional tanpa tanda +, misalnya 6281234567890.</p>
+                  <p class="field-error hidden" id="newPhoneNumberError"></p>
+                </div>
+
+                <div class="form-row-2">
+                  <div class="field">
+                    <label for="newWebhookUrl">Webhook URL <span class="opt">(opsional)</span></label>
+                    <input
+                      type="url"
+                      id="newWebhookUrl"
+                      name="webhookUrl"
+                      class="text-input"
+                      placeholder="https://example.com/webhook/wa"
+                    />
+                  </div>
+                  <div class="field">
+                    <label for="newWebhookSecret">Webhook Secret <span class="opt">(opsional)</span></label>
+                    <input
+                      type="password"
+                      id="newWebhookSecret"
+                      name="webhookSecret"
+                      class="text-input"
+                      placeholder="rahasia-hmac"
+                      maxlength="255"
+                    />
+                  </div>
+                </div>
+
+                <div class="field">
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="newAutoReconnect" name="autoReconnect" checked />
+                    <span>Auto Reconnect saat koneksi terputus</span>
+                  </label>
+                </div>
+
+                <div class="form-actions">
+                  <button type="submit" class="btn btn-primary btn-lg" id="createSessionSubmitBtn">
+                    <span>Buat &amp; Hubungkan Sesi</span>
+                  </button>
+                </div>
+              </form>
+            </div>
+
+            <!-- Right Live Connection Panel -->
+            <div class="card connect-panel" id="liveConnectPanel">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Panel Koneksi Langsung</h2>
+                  <p class="card-subtitle" id="liveConnectSubtitle">Status autentikasi WhatsApp akan tampil di sini</p>
+                </div>
+                <span class="badge badge-slate hidden" id="liveConnectStatusBadge">—</span>
+              </div>
+
+              <!-- Idle State -->
+              <div class="connect-state" id="connectIdleState">
+                <div class="connect-illustration" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="44" height="44" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="3" y="3" width="7" height="7" rx="1"/>
+                    <rect x="14" y="3" width="7" height="7" rx="1"/>
+                    <rect x="3" y="14" width="7" height="7" rx="1"/>
+                    <path d="M14 14h3v3h-3z"/>
+                    <path d="M17 17h4v4h-4z"/>
+                    <path d="M14 20h1"/>
+                    <path d="M20 14v1"/>
+                  </svg>
+                </div>
+                <h3>Siap Menambahkan Sesi</h3>
+                <p>Lengkapi formulir di sebelah kiri lalu klik <strong>Buat &amp; Hubungkan Sesi</strong> untuk mendapatkan QR Code atau Pairing Code 8 digit secara otomatis.</p>
+              </div>
+
+              <!-- QR / Pairing Active State -->
+              <div class="connect-state hidden" id="connectActiveState">
+                <div class="connect-session-meta">
+                  <span>Session ID:</span>
+                  <code class="mono" id="liveConnectSessionId">-</code>
+                </div>
+
+                <div class="qr-frame hidden" id="liveQrWrap">
+                  <img id="liveQrImage" alt="QR Code WhatsApp" class="hidden" />
+                  <div class="qr-placeholder" id="liveQrPlaceholder">
+                    <span class="spinner"></span>
+                    <span>Menunggu QR Code dari WhatsApp...</span>
+                  </div>
+                </div>
+
+                <div class="pairing-box hidden" id="livePairingWrap">
+                  <div class="pairing-label">Masukkan Kode Pairing di WhatsApp Anda</div>
+                  <div class="pairing-code" id="livePairingCode">---- ----</div>
+                  <button type="button" class="btn btn-secondary btn-sm" id="copyLivePairingBtn">
+                    Salin Kode
+                  </button>
+                  <p class="pairing-hint">Buka WhatsApp &rarr; Perangkat Tertaut &rarr; Tautkan Perangkat &rarr; Tautkan dengan nomor telepon saja.</p>
+                </div>
+
+                <p class="connect-hint" id="liveConnectHint">
+                  Buka WhatsApp &rarr; Perangkat Tertaut &rarr; Tautkan Perangkat, lalu pindai QR Code di atas.
+                </p>
+                <div class="connect-poll-meta" id="liveConnectMeta">Memeriksa status setiap 2.5 detik...</div>
+              </div>
+
+              <!-- Connected Success State -->
+              <div class="connect-state hidden" id="connectSuccessState">
+                <div class="success-ring" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="42" height="42" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="20 6 9 17 4 12"/>
+                  </svg>
+                </div>
+                <h3>Sesi Berhasil Terhubung!</h3>
+                <p id="liveSuccessInfo" class="connect-success-info">WhatsApp telah aktif dan siap menerima maupun mengirim pesan.</p>
+                <div class="connect-success-actions">
+                  <button type="button" class="btn btn-primary" id="viewSessionsListBtn">
+                    Buka Daftar Sesi
+                  </button>
+                  <button type="button" class="btn btn-secondary" id="addAnotherSessionBtn">
+                    Tambah Sesi Lagi
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 4: API Keys (+ Add API) -->
+        <section class="tab-panel" id="tab-api-keys" role="tabpanel">
+          <div class="alert-banner alert-amber hidden" id="apiKeysForbiddenNotice" role="alert">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+              <line x1="12" y1="9" x2="12" y2="13"/>
+              <line x1="12" y1="17" x2="12.01" y2="17"/>
+            </svg>
+            <div>
+              <strong>Akses Master Diperlukan</strong>
+              <p>Manajemen API Key memerlukan <code>MASTER_API_KEY</code>. Silakan klik tombol <strong>API Key</strong> di bilah atas untuk masuk menggunakan Master Key.</p>
+            </div>
+          </div>
+
+          <div class="add-session-grid">
+            <!-- Left Column: Form + Buat API Key Baru -->
+            <div class="card form-card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">+ Buat API Key Baru</h2>
+                  <p class="card-subtitle">Buat kredensial akses API untuk aplikasi eksternal atau backend multi-session.</p>
+                </div>
+              </div>
+
+              <form id="createApiKeyForm" novalidate>
+                <div class="field">
+                  <label for="newApiKeyName">Nama API Key <span class="req">*</span></label>
+                  <input
+                    type="text"
+                    id="newApiKeyName"
+                    name="name"
+                    class="text-input"
+                    placeholder="Invoo Backend Production"
+                    minlength="2"
+                    maxlength="100"
+                    required
+                  />
+                  <p class="field-error hidden" id="newApiKeyNameError"></p>
+                </div>
+
+                <div class="field">
+                  <label for="newApiKeyOwner">Untuk Siapa / Aplikasi (Owner) <span class="opt">(opsional)</span></label>
+                  <input
+                    type="text"
+                    id="newApiKeyOwner"
+                    name="owner"
+                    class="text-input"
+                    placeholder="Invoo Backend / Tim Digital"
+                    maxlength="150"
+                  />
+                </div>
+
+                <div class="field">
+                  <label for="newApiKeyDescription">Keterangan / Tujuan Integrasi <span class="opt">(opsional)</span></label>
+                  <textarea
+                    id="newApiKeyDescription"
+                    name="description"
+                    class="text-input textarea"
+                    rows="3"
+                    maxlength="1000"
+                    placeholder="Untuk integrasi multi-session undangan digital Invoo"
+                  ></textarea>
+                </div>
+
+                <div class="field">
+                  <label for="newApiKeyTenantScope">Scope Tenant <span class="opt">(Opsional)</span></label>
+                  <input
+                    type="text"
+                    id="newApiKeyTenantScope"
+                    name="tenantScope"
+                    class="text-input mono"
+                    placeholder="invoo_prod"
+                    maxlength="100"
+                  />
+                  <p class="field-hint">Kosongkan untuk akses multi-session semua tenant</p>
+                </div>
+
+                <div class="form-actions">
+                  <button type="submit" class="btn btn-primary btn-lg" id="createApiKeySubmitBtn">
+                    <span>Buat API Key</span>
+                  </button>
+                </div>
+              </form>
+            </div>
+
+            <!-- Right Column: One-time Reveal Card -->
+            <div class="card connect-panel reveal-panel">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">API Key Baru (Tampil Sekali)</h2>
+                  <p class="card-subtitle">Simpan kunci mentah segera setelah dibuat karena tidak akan ditampilkan lagi.</p>
+                </div>
+                <span class="badge badge-emerald hidden" id="revealStatusBadge">Berhasil Dibuat</span>
+              </div>
+
+              <!-- Idle State -->
+              <div class="connect-state" id="apiKeyRevealIdle">
+                <div class="connect-illustration" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="42" height="42" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/>
+                  </svg>
+                </div>
+                <h3>Belum Ada Key Baru</h3>
+                <p>Isi formulir di sebelah kiri lalu klik <strong>Buat API Key</strong>. Kunci <code>wapi_live_...</code> beserta contoh perintah <code>curl</code> akan muncul di sini.</p>
+              </div>
+
+              <!-- Reveal State -->
+              <div class="reveal-content hidden" id="apiKeyRevealContent">
+                <div class="reveal-warning">
+                  Simpan API Key ini sekarang — kunci lengkap tidak dapat dilihat kembali setelah Anda meninggalkan halaman ini.
+                </div>
+
+                <div class="reveal-key-box">
+                  <code class="mono reveal-key-value" id="revealedRawKey">-</code>
+                  <button type="button" class="btn btn-primary btn-sm" id="copyRevealedKeyBtn">
+                    Salin Key
+                  </button>
+                </div>
+
+                <div class="reveal-meta-grid">
+                  <div class="reveal-meta-item">
+                    <span class="meta-label">Nama</span>
+                    <span class="reveal-meta-val" id="revealedKeyName">-</span>
+                  </div>
+                  <div class="reveal-meta-item">
+                    <span class="meta-label">Owner</span>
+                    <span class="reveal-meta-val" id="revealedKeyOwner">-</span>
+                  </div>
+                  <div class="reveal-meta-item">
+                    <span class="meta-label">Scope Tenant</span>
+                    <span class="reveal-meta-val" id="revealedKeyScope">-</span>
+                  </div>
+                </div>
+
+                <div class="code-snippet-wrap">
+                  <div class="code-snippet-head">
+                    <span>Contoh <code>curl</code> — Buat Sesi Baru</span>
+                    <button type="button" class="btn btn-secondary btn-xs" id="copyRevealedCurlBtn">
+                      Salin cURL
+                    </button>
+                  </div>
+                  <pre class="code-block"><code id="revealedCurlSnippet"></code></pre>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Table: Daftar API Key -->
+          <div class="card">
+            <div class="toolbar">
+              <div>
+                <h2 class="card-title">Daftar API Key</h2>
+                <p class="card-subtitle">Kelola status aktif, cabut akses, atau hapus permanen kunci API yang terdaftar.</p>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" id="refreshApiKeysBtn">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="23 4 23 10 17 10"/>
+                  <polyline points="1 20 1 14 7 14"/>
+                  <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+                </svg>
+                <span>Muat Ulang</span>
+              </button>
+            </div>
+
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Nama &amp; Key Prefix</th>
+                    <th>Untuk Siapa (Owner) &amp; Keterangan</th>
+                    <th>Scope Tenant</th>
+                    <th>Status</th>
+                    <th>Terakhir Dipakai</th>
+                    <th class="th-actions">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody id="apiKeysTableBody">
+                  <tr>
+                    <td colspan="6" class="table-empty">Buka tab ini untuk memuat daftar API Key.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- API Key Auth Modal -->
+  <div class="modal-backdrop hidden" id="apiKeyModal" role="dialog" aria-modal="true" aria-labelledby="apiKeyModalTitle">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <div>
+          <h3 id="apiKeyModalTitle">Autentikasi API Key</h3>
+          <p class="modal-sub">Masukkan <code>MASTER_API_KEY</code> atau key <code>wapi_live_...</code></p>
+        </div>
+        <button type="button" class="icon-btn hidden" id="closeApiKeyModalBtn" aria-label="Tutup">&times;</button>
+      </div>
+      <form id="apiKeyForm">
+        <div class="modal-body">
+          <div class="field">
+            <label for="apiKeyInput">X-Api-Key</label>
+            <input
+              type="password"
+              id="apiKeyInput"
+              class="text-input mono"
+              placeholder="wapi_live_... atau MASTER_API_KEY"
+              autocomplete="off"
+              required
+            />
+            <p class="field-error hidden" id="apiKeyError"></p>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-danger-outline hidden" id="clearApiKeyBtn">
+            Hapus Key
+          </button>
+          <button type="submit" class="btn btn-primary" id="saveApiKeyBtn">
+            Simpan &amp; Masuk
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- QR / Pairing Modal (from Sessions Table) -->
+  <div class="modal-backdrop hidden" id="qrModal" role="dialog" aria-modal="true" aria-labelledby="qrModalTitle">
+    <div class="modal">
+      <div class="modal-header">
+        <div>
+          <h3 id="qrModalTitle">QR / Pairing Sesi</h3>
+          <p class="modal-sub">Session ID: <code class="mono" id="qrModalSessionId">-</code></p>
+        </div>
+        <button type="button" class="icon-btn" id="closeQrModalBtn" aria-label="Tutup">&times;</button>
+      </div>
+      <div class="modal-body modal-center">
+        <span class="badge badge-slate" id="qrModalStatusBadge">Memuat...</span>
+
+        <div class="qr-frame qr-frame-modal" id="qrModalFrame">
+          <img id="qrModalImage" alt="QR Code Sesi" class="hidden" />
+          <div class="qr-placeholder" id="qrModalPlaceholder">
+            <span class="spinner"></span>
+            <span>Memuat QR Code...</span>
+          </div>
+        </div>
+
+        <div class="pairing-box hidden" id="qrModalPairingResult">
+          <div class="pairing-label">Kode Pairing 8 Digit</div>
+          <div class="pairing-code" id="qrModalPairingCode">---- ----</div>
+          <button type="button" class="btn btn-secondary btn-sm" id="copyModalPairingBtn">Salin Kode</button>
+        </div>
+
+        <div class="modal-divider">
+          <span>Atau gunakan Pairing Code 8 digit</span>
+        </div>
+
+        <form id="modalPairForm" class="inline-pair-form">
+          <input
+            type="tel"
+            id="modalPairPhone"
+            class="text-input mono"
+            placeholder="6281234567890"
+            required
+          />
+          <button type="submit" class="btn btn-secondary" id="modalPairBtn">
+            Minta Kode
+          </button>
+        </form>
+        <p class="field-hint modal-poll-note" id="qrModalPollNote">Polling otomatis setiap 2.5 detik hingga terhubung.</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- Send Test Message Modal -->
+  <div class="modal-backdrop hidden" id="testMsgModal" role="dialog" aria-modal="true" aria-labelledby="testMsgModalTitle">
+    <div class="modal">
+      <div class="modal-header">
+        <div>
+          <h3 id="testMsgModalTitle">Kirim Tes Pesan</h3>
+          <p class="modal-sub">Dari sesi: <code class="mono" id="testMsgSessionId">-</code></p>
+        </div>
+        <button type="button" class="icon-btn" id="closeTestMsgModalBtn" aria-label="Tutup">&times;</button>
+      </div>
+      <form id="testMsgForm">
+        <div class="modal-body">
+          <div class="field">
+            <label for="testMsgTo">Nomor Tujuan <span class="req">*</span></label>
+            <input
+              type="tel"
+              id="testMsgTo"
+              class="text-input mono"
+              placeholder="6281234567890"
+              required
+            />
+          </div>
+          <div class="field">
+            <label for="testMsgText">Isi Pesan <span class="req">*</span></label>
+            <textarea
+              id="testMsgText"
+              class="text-input textarea"
+              rows="4"
+              placeholder="Halo, ini pesan uji coba dari WA Gateway!"
+              required
+            ></textarea>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" id="cancelTestMsgBtn">Batal</button>
+          <button type="submit" class="btn btn-primary" id="sendTestMsgBtn">Kirim Pesan</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toastContainer" aria-live="polite" aria-atomic="true"></div>
+</body>
+</html>

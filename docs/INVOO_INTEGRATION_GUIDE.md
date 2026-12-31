@@ -6,6 +6,71 @@
 
 ---
 
+## Step 0 / Step 1: Buat API Key Khusus untuk Invoo
+
+Sebelum menghubungkan `invoo-be` ke gateway, **buat API Key khusus** agar `MASTER_API_KEY` tidak pernah disimpan di repositori atau server Invoo. Gunakan `tenantScope: null` agar **1 API Key dapat membuat sesi WhatsApp tanpa batas untuk seluruh user Invoo**.
+
+Ada dua cara membuatnya:
+
+1. **Via Web Dashboard (`/dashboard`)** — Login dengan `MASTER_API_KEY`, buka tab ke-4 **`API Keys`**, klik **`+ Add API`**, lalu isi:
+   - **Name:** `Invoo Prod Key`
+   - **Owner:** `Invoo Backend Production`
+   - **Description:** `Key khusus integrasi backend Invoo untuk seluruh user.`
+   - **Tenant Scope:** kosongkan (`null` = akses multi-tenant semua sesi)
+   - Salin nilai `wapi_live_...` dan contoh `curl` yang hanya tampil **1 kali**.
+
+2. **Via `curl` (`POST /api/v1/api-keys`)**:
+
+```bash
+export BASE_URL="http://localhost:3100"
+export MASTER_API_KEY="ganti-dengan-master-api-key-anda"
+
+curl -s -X POST "$BASE_URL/api/v1/api-keys" \
+  -H "X-Api-Key: $MASTER_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "Invoo Prod Key",
+    "owner": "Invoo Backend Production",
+    "description": "1 key multi-tenant untuk membuat sesi unlimited seluruh user Invoo.",
+    "tenantScope": null
+  }' | jq
+```
+
+### Ringkasan `curl` Cepat untuk Uji Coba Integrasi
+
+```bash
+export WA_API_KEY="wapi_live_hasil_dari_langkah_di_atas"
+
+# 1. Buat sesi untuk user Invoo #101
+curl -s -X POST "$BASE_URL/api/v1/sessions" \
+  -H "X-Api-Key: $WA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "sessionId": "invoo_u_101",
+    "label": "Invoo User 101",
+    "tenantId": "101",
+    "authMethod": "qr"
+  }' | jq
+
+# 2. Ambil QR Code JSON
+curl -s "$BASE_URL/api/v1/sessions/invoo_u_101/qr?format=json" \
+  -H "X-Api-Key: $WA_API_KEY" | jq
+
+# 3. Kirim pesan teks uji coba
+curl -s -X POST "$BASE_URL/api/v1/sessions/invoo_u_101/messages/text" \
+  -H "X-Api-Key: $WA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "to": "6281234567890",
+    "text": "Halo! Ini uji coba integrasi Invoo.",
+    "externalRef": "rsvp-1001"
+  }' | jq
+```
+
+> Referensi perintah `curl` lengkap untuk seluruh endpoint tersedia di [API_CURL_REFERENCE.md](./API_CURL_REFERENCE.md), dan uji coba interaktif langsung tersedia di **Swagger UI** (`/docs`, alias `/swagger`).
+
+---
+
 ## Strategi Multi-Tenant Tanpa Batas
 
 Gateway WhatsApp menggunakan `tenantId` dan `sessionId` berbasis string bebas sehingga setiap user Invoo dapat memiliki satu atau banyak nomor WhatsApp tanpa batasan teknis di gateway:

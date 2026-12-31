@@ -8,6 +8,13 @@
       "when": 1798675471003,
       "tag": "0000_initial_whatsapp_api",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1798676244057,
+      "tag": "0001_add_api_key_owner_metadata",
+      "breakpoints": true
     }
   ]
 }

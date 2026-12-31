@@ -11,6 +11,8 @@ export interface AuthContext {
   isMaster: boolean;
   keyId?: string;
   keyName: string;
+  owner?: string | null;
+  tenantScope?: string | null;
 }
 
 export type AuthVariables = {
@@ -73,7 +75,12 @@ export function createApiKeyAuth(options?: {
     }
 
     if (safeCompare(rawKey, env.MASTER_API_KEY)) {
-      c.set('auth', { isMaster: true, keyName: 'master' });
+      c.set('auth', {
+        isMaster: true,
+        keyName: 'master',
+        owner: 'Master Key',
+        tenantScope: null,
+      });
       await next();
       return;
     }
@@ -83,7 +90,9 @@ export function createApiKeyAuth(options?: {
     }
 
     const keyHash = hashApiKey(rawKey);
-    let row: { id: string; name: string } | undefined;
+    let row:
+      | { id: string; name: string; owner: string | null; tenantScope: string | null }
+      | undefined;
 
     try {
       const db = getDb();
@@ -91,6 +100,8 @@ export function createApiKeyAuth(options?: {
         .select({
           id: waApiKeys.id,
           name: waApiKeys.name,
+          owner: waApiKeys.owner,
+          tenantScope: waApiKeys.tenantScope,
         })
         .from(waApiKeys)
         .where(and(eq(waApiKeys.keyHash, keyHash), eq(waApiKeys.isActive, true)))
@@ -125,6 +136,8 @@ export function createApiKeyAuth(options?: {
       isMaster: false,
       keyId: row.id,
       keyName: row.name,
+      owner: row.owner,
+      tenantScope: row.tenantScope,
     });
     await next();
   };

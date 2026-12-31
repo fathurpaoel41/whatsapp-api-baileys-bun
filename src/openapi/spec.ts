@@ -26,7 +26,7 @@ export const openApiSpec: Record<string, unknown> = {
     title: 'WhatsApp Baileys Multi-Session API',
     version: '1.0.0',
     description:
-      'Standalone multi-session WhatsApp HTTP, SSE & Webhook API built with Bun JS, Baileys v7, Hono v4, and PostgreSQL (Drizzle ORM).',
+      'Standalone multi-session WhatsApp HTTP, SSE & Webhook API built with Bun JS, Baileys v7, Hono v4, and PostgreSQL (Drizzle ORM). Interactive Swagger UI documentation is available at `/docs` (alias `/swagger`), and the built-in Web Dashboard & real-time monitoring UI is at `/dashboard`.',
   },
   servers: [
     {
@@ -36,6 +36,10 @@ export const openApiSpec: Record<string, unknown> = {
   ],
   tags: [
     { name: 'Health', description: 'Service and database health checks' },
+    {
+      name: 'Dashboard & Monitoring',
+      description: 'Ringkasan sesi, metrik pesan, grafik trafik multi-sesi, dan penggunaan RAM real-time.',
+    },
     { name: 'API Keys', description: 'Manage database-backed API keys (Master Key only)' },
     { name: 'Sessions', description: 'Create, link, monitor, and manage WhatsApp sessions' },
     { name: 'Messages', description: 'Send text, media, and bulk messages and list message logs' },
@@ -124,7 +128,24 @@ export const openApiSpec: Record<string, unknown> = {
         required: ['id', 'name', 'keyPrefix', 'isActive', 'createdAt'],
         properties: {
           id: { type: 'string', format: 'uuid' },
-          name: { type: 'string', example: 'Billing Service' },
+          name: { type: 'string', example: 'Invoo Production Key' },
+          owner: {
+            type: ['string', 'null'],
+            maxLength: 150,
+            example: 'Invoo Backend Production',
+            description: 'Pemilik atau aplikasi pengguna API key.',
+          },
+          description: {
+            type: ['string', 'null'],
+            example: 'Key khusus untuk integrasi blast undangan & status RSVP Invoo.',
+            description: 'Catatan atau tujuan penggunaan API key.',
+          },
+          tenantScope: {
+            type: ['string', 'null'],
+            maxLength: 100,
+            example: null,
+            description: 'Scope tenant opsional. Nilai `null` berarti multi-tenant (semua sesi).',
+          },
           keyPrefix: { type: 'string', example: 'wapi_live_a1b2c3' },
           isActive: { type: 'boolean' },
           lastUsedAt: { type: ['string', 'null'], format: 'date-time' },
@@ -135,7 +156,50 @@ export const openApiSpec: Record<string, unknown> = {
         type: 'object',
         required: ['name'],
         properties: {
-          name: { type: 'string', minLength: 2, maxLength: 100, example: 'CRM Integration' },
+          name: { type: 'string', minLength: 2, maxLength: 100, example: 'Invoo Production Key' },
+          owner: {
+            type: 'string',
+            maxLength: 150,
+            example: 'Invoo Backend Production',
+            description: 'Opsional: nama aplikasi, tim, atau layanan pemilik API key.',
+          },
+          description: {
+            type: 'string',
+            example: 'Key khusus integrasi backend Invoo untuk seluruh user.',
+            description: 'Opsional: deskripsi fungsi/peruntukan API key.',
+          },
+          tenantScope: {
+            type: ['string', 'null'],
+            maxLength: 100,
+            example: null,
+            description: 'Opsional: batasi ke tenant tertentu; biarkan `null` untuk akses multi-tenant (semua sesi).',
+          },
+        },
+      },
+      UpdateApiKeyRequest: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', minLength: 2, maxLength: 100, example: 'Invoo Prod Key v2' },
+          owner: {
+            type: ['string', 'null'],
+            maxLength: 150,
+            example: 'Invoo Backend Production',
+          },
+          description: {
+            type: ['string', 'null'],
+            example: 'Digunakan untuk blast undangan & webhook status RSVP.',
+          },
+          tenantScope: {
+            type: ['string', 'null'],
+            maxLength: 100,
+            example: null,
+            description: 'Set `null` agar key dapat mengakses seluruh sesi multi-tenant.',
+          },
+          isActive: {
+            type: 'boolean',
+            example: true,
+            description: 'Aktifkan kembali atau nonaktifkan (revoke sementara) API key.',
+          },
         },
       },
       CreateApiKeyResponse: {
@@ -144,6 +208,9 @@ export const openApiSpec: Record<string, unknown> = {
         properties: {
           id: { type: 'string', format: 'uuid' },
           name: { type: 'string' },
+          owner: { type: ['string', 'null'], maxLength: 150, example: 'Invoo Backend Production' },
+          description: { type: ['string', 'null'], example: 'Key khusus integrasi backend Invoo.' },
+          tenantScope: { type: ['string', 'null'], maxLength: 100, example: null },
           keyPrefix: { type: 'string' },
           apiKey: { type: 'string', example: 'wapi_live_0123456789abcdef0123456789abcdef' },
           note: { type: 'string' },
@@ -356,6 +423,159 @@ export const openApiSpec: Record<string, unknown> = {
           exists: { type: 'boolean' },
         },
       },
+      DashboardOverviewResponse: {
+        type: 'object',
+        required: ['sessions', 'messages', 'system', 'dbConnected', 'timestamp'],
+        properties: {
+          sessions: {
+            type: 'object',
+            description: 'Ringkasan status seluruh sesi WhatsApp.',
+            properties: {
+              total: { type: 'integer', example: 4 },
+              connected: { type: 'integer', example: 3 },
+              connecting: { type: 'integer', example: 0 },
+              pendingAuth: { type: 'integer', example: 1 },
+              disconnected: { type: 'integer', example: 0 },
+              loggedOut: { type: 'integer', example: 0 },
+              activeSockets: { type: 'integer', example: 3 },
+            },
+            additionalProperties: true,
+          },
+          messages: {
+            type: 'object',
+            description: 'Metrik agregat pesan masuk, terkirim, dan gagal.',
+            properties: {
+              total: { type: 'integer', example: 1250 },
+              sent: { type: 'integer', example: 800 },
+              received: { type: 'integer', example: 440 },
+              failed: { type: 'integer', example: 10 },
+            },
+            additionalProperties: true,
+          },
+          system: {
+            type: 'object',
+            required: ['processMemory', 'hostMemory', 'cpu', 'ramHistory'],
+            properties: {
+              processMemory: {
+                type: 'object',
+                description: 'Penggunaan memori proses Bun (RSS, Heap Total, Heap Used, External).',
+                properties: {
+                  rssBytes: { type: 'integer', example: 94371840 },
+                  heapTotalBytes: { type: 'integer', example: 31457280 },
+                  heapUsedBytes: { type: 'integer', example: 20971520 },
+                  externalBytes: { type: 'integer', example: 4194304 },
+                },
+                additionalProperties: true,
+              },
+              hostMemory: {
+                type: 'object',
+                description: 'Penggunaan memori server host.',
+                properties: {
+                  totalBytes: { type: 'integer', example: 8589934592 },
+                  usedBytes: { type: 'integer', example: 4294967296 },
+                  freeBytes: { type: 'integer', example: 4294967296 },
+                  usedPercent: { type: 'number', example: 50.0 },
+                },
+                additionalProperties: true,
+              },
+              cpu: {
+                type: 'object',
+                description: 'Informasi beban CPU server host.',
+                properties: {
+                  cores: { type: 'integer', example: 4 },
+                  loadAvg: {
+                    type: 'array',
+                    items: { type: 'number' },
+                    example: [0.42, 0.38, 0.31],
+                  },
+                },
+                additionalProperties: true,
+              },
+              ramHistory: {
+                type: 'array',
+                description: 'Riwayat sampel penggunaan RAM proses & host untuk grafik real-time.',
+                items: {
+                  type: 'object',
+                  properties: {
+                    timestamp: { type: 'string', format: 'date-time' },
+                    rssBytes: { type: 'integer' },
+                    heapUsedBytes: { type: 'integer' },
+                    hostUsedBytes: { type: 'integer' },
+                  },
+                  additionalProperties: true,
+                },
+              },
+            },
+            additionalProperties: true,
+          },
+          dbConnected: { type: 'boolean', example: true },
+          timestamp: { type: 'string', format: 'date-time' },
+        },
+      },
+      DashboardTrafficResponse: {
+        type: 'object',
+        required: [
+          'range',
+          'filterSessionId',
+          'buckets',
+          'multiSessionSeries',
+          'perSessionTotals',
+          'dbConnected',
+        ],
+        properties: {
+          range: { type: 'string', enum: ['24h', '7d'], example: '24h' },
+          filterSessionId: { type: ['string', 'null'], example: null },
+          buckets: {
+            type: 'array',
+            description: 'Titik waktu agregasi trafik pesan (terkirim vs masuk) untuk rentang terpilih.',
+            items: {
+              type: 'object',
+              properties: {
+                timestamp: { type: 'string', format: 'date-time' },
+                label: { type: 'string', example: '14:00' },
+                sent: { type: 'integer', example: 42 },
+                received: { type: 'integer', example: 18 },
+                total: { type: 'integer', example: 60 },
+              },
+              additionalProperties: true,
+            },
+          },
+          multiSessionSeries: {
+            type: 'array',
+            description: 'Seri waktu trafik per sesi untuk grafik breakdown multi-sesi.',
+            items: {
+              type: 'object',
+              properties: {
+                sessionId: { type: 'string', example: 'sales-wa-01' },
+                label: { type: ['string', 'null'], example: 'CS Penjualan' },
+                data: {
+                  type: 'array',
+                  items: { type: 'integer' },
+                },
+                total: { type: 'integer', example: 120 },
+              },
+              additionalProperties: true,
+            },
+          },
+          perSessionTotals: {
+            type: 'array',
+            description: 'Perbandingan total pesan terkirim, masuk, dan gagal per sesi.',
+            items: {
+              type: 'object',
+              properties: {
+                sessionId: { type: 'string', example: 'sales-wa-01' },
+                label: { type: ['string', 'null'], example: 'CS Penjualan' },
+                sent: { type: 'integer', example: 80 },
+                received: { type: 'integer', example: 40 },
+                failed: { type: 'integer', example: 2 },
+                total: { type: 'integer', example: 120 },
+              },
+              additionalProperties: true,
+            },
+          },
+          dbConnected: { type: 'boolean', example: true },
+        },
+      },
     },
   },
   paths: {
@@ -380,6 +600,77 @@ export const openApiSpec: Record<string, unknown> = {
               },
             },
           },
+        },
+      },
+    },
+    '/api/v1/dashboard/overview': {
+      get: {
+        tags: ['Dashboard & Monitoring'],
+        summary: 'Get dashboard overview metrics',
+        description:
+          'Mengembalikan ringkasan status sesi, metrik pesan, penggunaan memori proses Bun & host, CPU, riwayat RAM real-time, serta status koneksi database.',
+        security: apiSecurity,
+        responses: {
+          '200': {
+            description: 'Dashboard overview payload',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['success', 'data'],
+                  properties: {
+                    success: { type: 'boolean', const: true },
+                    data: { $ref: '#/components/schemas/DashboardOverviewResponse' },
+                  },
+                },
+              },
+            },
+          },
+          '401': errorResponse('Unauthorized'),
+        },
+      },
+    },
+    '/api/v1/dashboard/traffic': {
+      get: {
+        tags: ['Dashboard & Monitoring'],
+        summary: 'Get multi-session message traffic analytics',
+        description:
+          'Mengembalikan data trafik pesan berdasarkan rentang waktu (`24h` atau `7d`), seri breakdown multi-sesi, dan total perbandingan per sesi. Dapat difilter berdasarkan `sessionId`.',
+        security: apiSecurity,
+        parameters: [
+          {
+            name: 'range',
+            in: 'query',
+            required: false,
+            schema: { type: 'string', enum: ['24h', '7d'], default: '24h' },
+            description: 'Rentang waktu agregasi grafik trafik.',
+          },
+          {
+            name: 'sessionId',
+            in: 'query',
+            required: false,
+            schema: { type: 'string' },
+            description: 'Filter opsional untuk menampilkan trafik satu sesi tertentu.',
+          },
+        ],
+        responses: {
+          '200': {
+            description: 'Dashboard traffic payload',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['success', 'data'],
+                  properties: {
+                    success: { type: 'boolean', const: true },
+                    data: { $ref: '#/components/schemas/DashboardTrafficResponse' },
+                  },
+                },
+              },
+            },
+          },
+          '400': errorResponse('Validation error'),
+          '401': errorResponse('Unauthorized'),
         },
       },
     },
@@ -450,9 +741,11 @@ export const openApiSpec: Record<string, unknown> = {
       },
     },
     '/api/v1/api-keys/{id}': {
-      delete: {
+      patch: {
         tags: ['API Keys'],
-        summary: 'Revoke API key (Master Key only)',
+        summary: 'Update API key metadata or active status (Master Key only)',
+        description:
+          'Memperbarui `name`, `owner`, `description`, `tenantScope`, atau mengaktifkan/menonaktifkan (`isActive`) API key.',
         security: apiSecurity,
         parameters: [
           {
@@ -462,8 +755,59 @@ export const openApiSpec: Record<string, unknown> = {
             schema: { type: 'string', format: 'uuid' },
           },
         ],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: { $ref: '#/components/schemas/UpdateApiKeyRequest' },
+            },
+          },
+        },
         responses: {
-          '200': { description: 'API key revoked' },
+          '200': {
+            description: 'API key updated',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    success: { type: 'boolean', const: true },
+                    data: { $ref: '#/components/schemas/ApiKeyItem' },
+                  },
+                },
+              },
+            },
+          },
+          '400': errorResponse('Validation error or invalid UUID'),
+          '401': errorResponse('Unauthorized'),
+          '403': errorResponse('Master API key required'),
+          '404': errorResponse('API key not found'),
+        },
+      },
+      delete: {
+        tags: ['API Keys'],
+        summary: 'Revoke or permanently delete API key (Master Key only)',
+        description:
+          'Secara default melakukan soft-revoke (`isActive: false`). Kirim query `?permanent=true` untuk menghapus permanen dari database.',
+        security: apiSecurity,
+        parameters: [
+          {
+            name: 'id',
+            in: 'path',
+            required: true,
+            schema: { type: 'string', format: 'uuid' },
+          },
+          {
+            name: 'permanent',
+            in: 'query',
+            required: false,
+            schema: { type: 'boolean', default: false },
+            description:
+              'Jika `true`, hapus baris API key secara permanen. Jika `false` (default), lakukan soft-revoke (`isActive: false`).',
+          },
+        ],
+        responses: {
+          '200': { description: 'API key revoked or permanently deleted' },
           '400': errorResponse('Invalid UUID'),
           '401': errorResponse('Unauthorized'),
           '403': errorResponse('Master API key required'),
@@ -973,17 +1317,106 @@ export const openApiSpec: Record<string, unknown> = {
   },
 };
 
-export function renderScalarDocsHtml(): string {
+export function renderSwaggerDocsHtml(): string {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>WhatsApp Baileys Multi-Session API Docs</title>
+  <title>WhatsApp Baileys Multi-Session API — Swagger UI</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.18.2/swagger-ui.css" />
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 0;
+      background: #f8fafc;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .wa-topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 10px 20px;
+      background: #0f172a;
+      color: #f8fafc;
+      border-bottom: 1px solid #1e293b;
+      position: sticky;
+      top: 0;
+      z-index: 1000;
+    }
+    .wa-topbar-title {
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .wa-topbar-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 9999px;
+      background: #10b981;
+      display: inline-block;
+    }
+    .wa-topbar-links {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 13px;
+    }
+    .wa-topbar-links a {
+      color: #cbd5e1;
+      text-decoration: none;
+      padding: 5px 10px;
+      border-radius: 6px;
+      border: 1px solid #334155;
+      transition: background 0.15s, color 0.15s;
+    }
+    .wa-topbar-links a:hover {
+      background: #1e293b;
+      color: #ffffff;
+    }
+    #swagger-ui {
+      max-width: 1400px;
+      margin: 0 auto;
+    }
+    .swagger-ui .topbar {
+      display: none;
+    }
+  </style>
 </head>
 <body>
-  <script id="api-reference" data-url="/openapi.json"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference"></script>
+  <header class="wa-topbar">
+    <div class="wa-topbar-title">
+      <span class="wa-topbar-dot" aria-hidden="true"></span>
+      <span>WhatsApp Baileys Multi-Session API — Swagger UI</span>
+    </div>
+    <nav class="wa-topbar-links" aria-label="Navigasi dokumentasi">
+      <a href="/dashboard">Dashboard</a>
+      <a href="/openapi.json" target="_blank" rel="noopener noreferrer">OpenAPI JSON</a>
+    </nav>
+  </header>
+  <div id="swagger-ui"></div>
+  <script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.18.2/swagger-ui-bundle.js"></script>
+  <script>
+    window.addEventListener('DOMContentLoaded', () => {
+      window.ui = SwaggerUIBundle({
+        url: '/openapi.json',
+        dom_id: '#swagger-ui',
+        persistAuthorization: true,
+        filter: true,
+        docExpansion: 'list',
+        tryItOutEnabled: true,
+        displayRequestDuration: true,
+        deepLinking: true,
+      });
+    });
+  </script>
 </body>
 </html>`;
 }
+
+export const renderScalarDocsHtml = renderSwaggerDocsHtml;

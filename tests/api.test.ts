@@ -358,13 +358,18 @@ describe('WhatsApp HTTP API', () => {
     expect(Object.keys(spec.paths ?? {}).length).toBeGreaterThan(0);
   });
 
-  test('GET /docs returns HTML containing scalar reference', async () => {
+  test('GET /docs returns Swagger UI HTML and GET /swagger redirects to /docs', async () => {
     const res = await app.request('/docs');
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toContain('text/html');
     const html = await res.text();
-    expect(html.toLowerCase()).toContain('scalar');
+    expect(html).toContain('swagger-ui');
     expect(html).toContain('/openapi.json');
+    expect(html).toContain('persistAuthorization');
+
+    const redirectRes = await app.request('/swagger', { redirect: 'manual' });
+    expect(redirectRes.status).toBe(302);
+    expect(redirectRes.headers.get('location')).toBe('/docs');
   });
 
   test('GET /api/v1/sessions enforces API key auth (X-Api-Key and Bearer)', async () => {

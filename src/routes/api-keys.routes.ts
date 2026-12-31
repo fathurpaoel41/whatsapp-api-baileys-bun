@@ -8,11 +8,57 @@ import { type AuthVariables, hashApiKey, masterKeyOnly } from '../middleware/aut
 import { logger } from '../utils/logger.ts';
 import { fail, ok } from '../utils/response.ts';
 
+const nullableTrimmed = (max: number) =>
+  z
+    .string()
+    .trim()
+    .max(max)
+    .nullable()
+    .optional()
+    .transform((value) => {
+      if (value === undefined) return undefined;
+      if (value === null || value === '') return null;
+      return value;
+    });
+
 const createApiKeySchema = z.object({
   name: z.string().trim().min(2, 'name must be at least 2 characters').max(100),
+  owner: nullableTrimmed(150),
+  description: nullableTrimmed(1000),
+  tenantScope: nullableTrimmed(100),
 });
 
+const updateApiKeySchema = z
+  .object({
+    name: z.string().trim().min(2, 'name must be at least 2 characters').max(100).optional(),
+    owner: nullableTrimmed(150),
+    description: nullableTrimmed(1000),
+    tenantScope: nullableTrimmed(100),
+    isActive: z.boolean().optional(),
+  })
+  .refine(
+    (data) =>
+      data.name !== undefined ||
+      data.owner !== undefined ||
+      data.description !== undefined ||
+      data.tenantScope !== undefined ||
+      data.isActive !== undefined,
+    { message: 'At least one field must be provided for update' },
+  );
+
 const uuidSchema = z.string().uuid('id must be a valid UUID');
+
+const apiKeyPublicColumns = {
+  id: waApiKeys.id,
+  name: waApiKeys.name,
+  owner: waApiKeys.owner,
+  description: waApiKeys.description,
+  tenantScope: waApiKeys.tenantScope,
+  keyPrefix: waApiKeys.keyPrefix,
+  isActive: waApiKeys.isActive,
+  lastUsedAt: waApiKeys.lastUsedAt,
+  createdAt: waApiKeys.createdAt,
+};
 
 async function parseJsonBody(c: Context): Promise<unknown | undefined> {
   try {
@@ -48,6 +94,9 @@ export function createApiKeyRoutes() {
         .insert(waApiKeys)
         .values({
           name: parsed.data.name,
+          owner: parsed.data.owner ?? null,
+          description: parsed.data.description ?? null,
+          tenantScope: parsed.data.tenantScope ?? null,
           keyHash,
           keyPrefix,
           isActive: true,
@@ -55,7 +104,12 @@ export function createApiKeyRoutes() {
         .returning({
           id: waApiKeys.id,
           name: waApiKeys.name,
+          owner: waApiKeys.owner,
+          description: waApiKeys.description,
+          tenantScope: waApiKeys.tenantScope,
           keyPrefix: waApiKeys.keyPrefix,
+          isActive: waApiKeys.isActive,
+          createdAt: waApiKeys.createdAt,
         });
 
       if (!created) {
@@ -67,7 +121,12 @@ export function createApiKeyRoutes() {
         {
           id: created.id,
           name: created.name,
+          owner: created.owner,
+          description: created.description,
+          tenantScope: created.tenantScope,
           keyPrefix: created.keyPrefix,
+          isActive: created.isActive,
+          createdAt: created.createdAt,
           apiKey: rawKey,
           note: 'Save this key now; it will not be shown again.',
         },
@@ -83,14 +142,7 @@ export function createApiKeyRoutes() {
     try {
       const db = getDb();
       const items = await db
-        .select({
-          id: waApiKeys.id,
-          name: waApiKeys.name,
-          keyPrefix: waApiKeys.keyPrefix,
-          isActive: waApiKeys.isActive,
-          lastUsedAt: waApiKeys.lastUsedAt,
-          createdAt: waApiKeys.createdAt,
-        })
+        .select(apiKeyPublicColumns)
         .from(waApiKeys)
         .orderBy(desc(waApiKeys.createdAt));
 
@@ -101,33 +153,94 @@ export function createApiKeyRoutes() {
     }
   });
 
+  app.patch('/:id', async (c) => {
+    const parsedId = uuidSchema.safeParse(c.req.param('id'));
+    if (!parsedId.success) {
+      return fail(c, 'VALIDATION_ERROR', 'Invalid API key ID', 400, parsedId.error.flatten());
+    }
+
+    const body = await parseJsonBody(c);
+    if (body === undefined) {
+      return fail(c, 'INVALID_JSON', 'Request body must be valid JSON', 400);
+    }
+
+    const parsed = updateApiKeySchema.safeParse(body);
+    if (!parsed.success) {
+      return fail(c, 'VALIDATION_ERROR', 'Invalid request body', 400, parsed.error.flatten());
+    }
+
+    const updates: Partial<typeof waApiKeys.$inferInsert> = {};
+    if (parsed.data.name !== undefined) updates.name = parsed.data.name;
+    if (parsed.data.owner !== undefined) updates.owner = parsed.data.owner;
+    if (parsed.data.description !== undefined) updates.description = parsed.data.description;
+    if (parsed.data.tenantScope !== undefined) updates.tenantScope = parsed.data.tenantScope;
+    if (parsed.data.isActive !== undefined) updates.isActive = parsed.data.isActive;
+
+    try {
+      const db = getDb();
+      const [updated] = await db
+        .update(waApiKeys)
+        .set(updates)
+        .where(eq(waApiKeys.id, parsedId.data))
+        .returning(apiKeyPublicColumns);
+
+      if (!updated) {
+        return fail(c, 'API_KEY_NOT_FOUND', 'API key not found', 404);
+      }
+
+      return ok(c, updated, 200);
+    } catch (err) {
+      logger.error({ err, id: parsedId.data }, 'Failed to update API key');
+      return fail(c, 'INTERNAL_ERROR', 'Failed to update API key', 500);
+    }
+  });
+
   app.delete('/:id', async (c) => {
     const parsedId = uuidSchema.safeParse(c.req.param('id'));
     if (!parsedId.success) {
       return fail(c, 'VALIDATION_ERROR', 'Invalid API key ID', 400, parsedId.error.flatten());
     }
 
+    const permanent = c.req.query('permanent') === 'true';
+
     try {
       const db = getDb();
+
+      if (permanent) {
+        const [deleted] = await db
+          .delete(waApiKeys)
+          .where(eq(waApiKeys.id, parsedId.data))
+          .returning(apiKeyPublicColumns);
+
+        if (!deleted) {
+          return fail(c, 'API_KEY_NOT_FOUND', 'API key not found', 404);
+        }
+
+        return ok(c, { deleted: true, permanent: true, apiKey: deleted }, 200);
+      }
+
       const [revoked] = await db
         .update(waApiKeys)
         .set({ isActive: false })
         .where(eq(waApiKeys.id, parsedId.data))
-        .returning({
-          id: waApiKeys.id,
-          name: waApiKeys.name,
-          keyPrefix: waApiKeys.keyPrefix,
-          isActive: waApiKeys.isActive,
-        });
+        .returning(apiKeyPublicColumns);
 
       if (!revoked) {
         return fail(c, 'API_KEY_NOT_FOUND', 'API key not found', 404);
       }
 
-      return ok(c, { revoked: true, apiKey: revoked }, 200);
+      return ok(c, { revoked: true, permanent: false, apiKey: revoked }, 200);
     } catch (err) {
-      logger.error({ err, id: parsedId.data }, 'Failed to revoke API key');
-      return fail(c, 'INTERNAL_ERROR', 'Failed to revoke API key', 500);
+      logger.error(
+        { err, id: parsedId.data, permanent },
+        permanent ? 'Failed to delete API key' : 'Failed to revoke API key',
+      );
+      return fail(
+        c,
+        'INTERNAL_ERROR',
+        permanent ? 'Failed to delete API key' : 'Failed to revoke API key',
+        500,
+      );
     }
   });
 

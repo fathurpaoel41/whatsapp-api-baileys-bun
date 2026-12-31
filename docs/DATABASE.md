@@ -14,9 +14,12 @@ erDiagram
 
     wa_api_keys {
         uuid id PK
-        text name
-        text key_hash UK "SHA-256 unique"
-        text key_prefix
+        varchar name
+        varchar owner "nullable"
+        text description "nullable"
+        varchar tenant_scope "nullable"
+        varchar key_hash UK "SHA-256 unique"
+        varchar key_prefix
         boolean is_active
         timestamptz last_used_at
         timestamptz created_at
@@ -97,15 +100,20 @@ erDiagram
 
 ### 1. `wa_api_keys`
 
-Menyimpan API key yang dibuat melalui `POST /api/v1/api-keys` (format plaintext `wapi_live_...` hanya ditampilkan sekali saat pembuatan). Hanya hash SHA-256 yang disimpan di database.
+Menyimpan API key yang dibuat melalui `POST /api/v1/api-keys` atau tab **API Keys (`+ Add API`)** di `/dashboard` (format plaintext `wapi_live_...` hanya ditampilkan sekali saat pembuatan). Hanya hash SHA-256 yang disimpan di database.
+
+> Migrasi metadata pemilik (`owner`, `description`, `tenant_scope`) tersedia pada file **`drizzle/0001_add_api_key_owner_metadata.sql`**.
 
 | Kolom | Tipe | Constraint | Fungsi |
 | :--- | :--- | :--- | :--- |
 | `id` | `uuid` | `PRIMARY KEY`, default gen UUID | Identifier unik API key |
-| `name` | `text` | `NOT NULL` | Label deskriptif (mis. `"Invoo Backend Prod"`) |
-| `key_hash` | `text` | `NOT NULL`, `UNIQUE` | Hash SHA-256 dari plaintext API key |
-| `key_prefix` | `text` | `NOT NULL` | Potongan awal key (mis. `wapi_live_ab12...`) untuk identifikasi aman di UI/log |
-| `is_active` | `boolean` | `NOT NULL`, default `true` | Status aktif / nonaktif key |
+| `name` | `varchar(100)` | `NOT NULL` | Label deskriptif (mis. `"Invoo Prod Key"`) |
+| `owner` | `varchar(150)` | `NULL` | Nama pemilik, tim, atau aplikasi pengguna key (mis. `"Invoo Backend Production"`) |
+| `description` | `text` | `NULL` | Catatan/tujuan penggunaan API key |
+| `tenant_scope` | `varchar(100)` | `NULL` | Scope tenant opsional (`NULL` = multi-tenant / semua sesi) |
+| `key_hash` | `varchar(128)` | `NOT NULL`, `UNIQUE` | Hash SHA-256 dari plaintext API key |
+| `key_prefix` | `varchar(16)` | `NOT NULL` | Potongan awal key (mis. `wapi_live_ab12...`) untuk identifikasi aman di UI/log |
+| `is_active` | `boolean` | `NOT NULL`, default `true` | Status aktif / nonaktif key (`false` saat soft-revoke) |
 | `last_used_at` | `timestamptz` | `NULL` | Waktu terakhir key digunakan untuk request |
 | `created_at` | `timestamptz` | `NOT NULL`, default `now()` | Waktu pembuatan key |
 

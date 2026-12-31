@@ -23,6 +23,9 @@ const DEFAULT_WEBHOOK_EVENTS: string[] = [
 export const waApiKeys = pgTable('wa_api_keys', {
   id: uuid('id').defaultRandom().primaryKey(),
   name: varchar('name', { length: 100 }).notNull(),
+  owner: varchar('owner', { length: 150 }),
+  description: text('description'),
+  tenantScope: varchar('tenant_scope', { length: 100 }),
   keyHash: varchar('key_hash', { length: 128 }).notNull().unique(),
   keyPrefix: varchar('key_prefix', { length: 16 }).notNull(),
   isActive: boolean('is_active').notNull().default(true),
