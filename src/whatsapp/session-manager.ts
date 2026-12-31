@@ -972,6 +972,8 @@ export class SessionManager implements ISessionManager {
       browser: Browsers.ubuntu(env.WA_BROWSER_NAME),
       syncFullHistory: false,
       markOnlineOnConnect: false,
+      // Preview link dengan gambar besar. Butuh `link-preview-js` dan `sharp`.
+      generateHighQualityLinkPreview: true,
       ...(env.WA_LOW_MEMORY_MODE
         ? {
             shouldSyncHistoryMessage: () => false,
@@ -980,7 +982,6 @@ export class SessionManager implements ISessionManager {
               jid.endsWith('@broadcast') ||
               jid.endsWith('@newsletter'),
             recentMessageCache: { maxMessages: 16, ttlMs: 120_000 },
-            generateHighQualityLinkPreview: false,
           }
         : {}),
       getMessage: async (key) => {
