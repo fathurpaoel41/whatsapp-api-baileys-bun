@@ -149,6 +149,10 @@ describe('Dashboard UI & API', () => {
     expect(html).toContain('Tambah Sesi');
     expect(html.includes('Grafik') || html.includes('Trafik')).toBe(true);
     expect(html).toContain('RAM');
+    expect(html).toContain('Penggunaan RAM per Sesi');
+    expect(html).toContain('RAM Sesi');
+    expect(html).toContain('Optimalkan RAM');
+    expect(html).toContain('Compact --smol');
     expect(html).toContain('Swagger Docs');
 
     const lower = html.toLowerCase();
@@ -192,8 +196,17 @@ describe('Dashboard UI & API', () => {
     expect(body.data.sessions.activeSockets).toBe(2);
     expect(body.data.system.processMemory.rssMb).toBeGreaterThan(0);
     expect(body.data.system.processMemory.heapUsedMb).toBeGreaterThan(0);
+    expect(body.data.system.processMemory.maxEngineRamMb).toBe(500);
+    expect(body.data.system.processMemory.engineBudgetPercent).toBeGreaterThanOrEqual(0);
+    expect(body.data.system.processMemory.engineHeadroomMb).toBeGreaterThanOrEqual(0);
+    expect(body.data.system.processMemory.lowMemoryMode).toBe(true);
     expect(body.data.system.hostMemory.totalMb).toBeGreaterThan(0);
     expect(body.data.system.ramHistory.length).toBeGreaterThanOrEqual(1);
+    expect(typeof body.data.sessionMemory.processRssMb).toBe('number');
+    expect(typeof body.data.sessionMemory.serverBaselineMb).toBe('number');
+    expect(typeof body.data.sessionMemory.sessionsTotalMb).toBe('number');
+    expect(typeof body.data.sessionMemory.avgActiveSessionMb).toBe('number');
+    expect(body.data.sessionMemory.items).toHaveLength(3);
   });
 
   test('GET /api/v1/dashboard/traffic supports 24h, 7d, and rejects invalid range', async () => {
@@ -226,5 +239,35 @@ describe('Dashboard UI & API', () => {
       headers: apiKeyHeaders,
     });
     expect(invalidRes.status).toBe(400);
+  });
+
+  test('POST /api/v1/dashboard/gc enforces auth and returns compact GC stats', async () => {
+    const unauthRes = await app.request('/api/v1/dashboard/gc', {
+      method: 'POST',
+    });
+    expect(unauthRes.status).toBe(401);
+
+    const res = await app.request('/api/v1/dashboard/gc', {
+      method: 'POST',
+      headers: apiKeyHeaders,
+    });
+    expect(res.status).toBe(200);
+
+    const body = (await res.json()) as {
+      success: boolean;
+      data: {
+        beforeRssMb: number;
+        afterRssMb: number;
+        freedMb: number;
+        flushedCaches: number;
+        maxEngineRamMb: number;
+      };
+    };
+    expect(body.success).toBe(true);
+    expect(typeof body.data.beforeRssMb).toBe('number');
+    expect(typeof body.data.afterRssMb).toBe('number');
+    expect(typeof body.data.freedMb).toBe('number');
+    expect(typeof body.data.flushedCaches).toBe('number');
+    expect(body.data.maxEngineRamMb).toBe(500);
   });
 });

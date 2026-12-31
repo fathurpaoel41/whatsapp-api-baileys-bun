@@ -1,10 +1,17 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
+import { env } from '../config/env.ts';
 import { getSql } from '../db/client.ts';
 import { metricsCollector, type SystemMetricsSnapshot } from '../services/metrics.service.ts';
-import type { ISessionManager, SessionStatus, SessionSummary } from '../types/contracts.ts';
+import type {
+  CompactMemoryResult,
+  ISessionManager,
+  SessionStatus,
+  SessionSummary,
+} from '../types/contracts.ts';
 import { logger } from '../utils/logger.ts';
 import { fail, ok } from '../utils/response.ts';
+import { runCompactGc } from '../whatsapp/session-memory.ts';
 
 export interface DashboardSessionStats {
   total: number;
@@ -27,10 +34,31 @@ export interface DashboardMessageStats {
   failedTotal: number;
 }
 
+export interface SessionMemorySummaryItem {
+  sessionId: string;
+  label: string | null;
+  status: string;
+  isActiveSocket: boolean;
+  ramMb: number;
+  stateKb: number;
+  cachedKeys: number;
+  queuedMessages: number;
+  percentOfProcessRss: number;
+}
+
+export interface SessionMemoryOverview {
+  processRssMb: number;
+  serverBaselineMb: number;
+  sessionsTotalMb: number;
+  avgActiveSessionMb: number;
+  items: SessionMemorySummaryItem[];
+}
+
 export interface DashboardOverview {
   sessions: DashboardSessionStats;
   messages: DashboardMessageStats;
   system: SystemMetricsSnapshot;
+  sessionMemory: SessionMemoryOverview;
   dbConnected: boolean;
   timestamp: string;
 }
@@ -123,6 +151,10 @@ interface SessionTotalRow {
 function toInt(value: unknown): number {
   const num = Number(value);
   return Number.isFinite(num) ? Math.trunc(num) : 0;
+}
+
+function round2(value: number): number {
+  return Math.round(value * 100) / 100;
 }
 
 function buildEmptyBuckets(range: '24h' | '7d', now: Date): TrafficBucket[] {
@@ -360,10 +392,57 @@ export function createDashboardApiRoutes(sessionManager: ISessionManager) {
       logger.warn({ err }, 'Dashboard overview failed to aggregate messages');
     }
 
+    const system = metricsCollector.getSnapshot(activeSockets);
+
+    const memoryItems: SessionMemorySummaryItem[] = sessions
+      .map((s) => {
+        const mem = s.memory ?? {
+          isActiveSocket: false,
+          ramMb: 0,
+          stateKb: 0,
+          cachedKeys: 0,
+          queuedMessages: 0,
+          percentOfProcessRss: 0,
+        };
+        return {
+          sessionId: s.sessionId,
+          label: s.label,
+          status: s.status,
+          isActiveSocket: Boolean(mem.isActiveSocket),
+          ramMb: round2(Number(mem.ramMb) || 0),
+          stateKb: round2(Number(mem.stateKb) || 0),
+          cachedKeys: toInt(mem.cachedKeys),
+          queuedMessages: toInt(mem.queuedMessages),
+          percentOfProcessRss: round2(Number(mem.percentOfProcessRss) || 0),
+        };
+      })
+      .sort(
+        (a, b) =>
+          b.ramMb - a.ramMb ||
+          Number(b.isActiveSocket) - Number(a.isActiveSocket) ||
+          a.sessionId.localeCompare(b.sessionId),
+      );
+
+    const processRssMb = system.processMemory.rssMb;
+    const sessionsTotalMb = round2(memoryItems.reduce((sum, item) => sum + item.ramMb, 0));
+    const serverBaselineMb = round2(Math.max(0, processRssMb - sessionsTotalMb));
+    const activeMemoryCount = memoryItems.filter((item) => item.isActiveSocket).length;
+    const avgActiveSessionMb =
+      activeMemoryCount > 0 ? round2(sessionsTotalMb / activeMemoryCount) : 0;
+
+    const sessionMemory: SessionMemoryOverview = {
+      processRssMb,
+      serverBaselineMb,
+      sessionsTotalMb,
+      avgActiveSessionMb,
+      items: memoryItems,
+    };
+
     const overview: DashboardOverview = {
       sessions: sessionStats,
       messages: messageStats,
-      system: metricsCollector.getSnapshot(activeSockets),
+      system,
+      sessionMemory,
       dbConnected,
       timestamp: new Date().toISOString(),
     };
@@ -514,6 +593,27 @@ export function createDashboardApiRoutes(sessionManager: ISessionManager) {
     };
 
     return ok(c, payload, 200);
+  });
+
+  app.post('/gc', (c) => {
+    let result: CompactMemoryResult;
+
+    if (typeof sessionManager.compactMemoryNow === 'function') {
+      result = sessionManager.compactMemoryNow();
+    } else {
+      const beforeRssMb = round2(process.memoryUsage().rss / 1024 / 1024);
+      runCompactGc(true);
+      const afterRssMb = round2(process.memoryUsage().rss / 1024 / 1024);
+      result = {
+        beforeRssMb,
+        afterRssMb,
+        freedMb: round2(Math.max(0, beforeRssMb - afterRssMb)),
+        flushedCaches: 0,
+        maxEngineRamMb: env.MAX_ENGINE_RAM_MB,
+      };
+    }
+
+    return ok(c, result, 200);
   });
 
   return app;

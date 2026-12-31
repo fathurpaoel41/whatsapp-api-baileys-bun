@@ -19,6 +19,7 @@ import { waMessages, waSessions } from '../db/schema.ts';
 import {
   DEFAULT_WEBHOOK_EVENTS,
   type AuthMethod,
+  type CompactMemoryResult,
   type ContactCheckResult,
   type CreateSessionInput,
   type ISessionManager,
@@ -31,6 +32,7 @@ import {
   type SendMediaResult,
   type SendMessageResult,
   type SendTextInput,
+  type SessionMemoryMetrics,
   type SessionStatus,
   type SessionStreamEvent,
   type SessionSummary,
@@ -42,13 +44,20 @@ import {
   normalizePhoneNumber,
   toUserJid,
 } from '../utils/jid.ts';
-import { createChildLogger } from '../utils/logger.ts';
+import { createChildLogger, previewText } from '../utils/logger.ts';
 import { sessionEventBus } from './event-bus.ts';
 import {
   deserializeBaileysData,
   serializeBaileysData,
   usePostgresAuthState,
 } from './postgres-auth-state.ts';
+import {
+  CompactSocketCache,
+  computeSessionMemoryMap,
+  MeasuredSignalCacheStore,
+  runCompactGc,
+  type SessionMemoryInput,
+} from './session-memory.ts';
 import { webhookDispatcher } from './webhook-dispatcher.ts';
 
 const managerLogger = createChildLogger({ module: 'session-manager' });
@@ -86,6 +95,26 @@ export class SessionNotConnectedError extends Error {
   }
 }
 
+export class EngineMemoryLimitError extends Error {
+  readonly statusCode = 503;
+
+  constructor(rssMb: number, limitMb: number) {
+    super(
+      `Batas RAM engine tercapai (${rssMb.toFixed(1)} MB / ${limitMb} MB). Hentikan sesi idle atau tekan Optimalkan RAM terlebih dahulu.`,
+    );
+    this.name = 'EngineMemoryLimitError';
+  }
+}
+
+const MEMORY_GOVERNOR_INTERVAL_MS = 10_000;
+const MEMORY_TIER1_RATIO = 0.7;
+const MEMORY_TIER2_RATIO = 0.85;
+const MEMORY_ADMISSION_HEADROOM_MB = 12;
+
+function round2(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
 type SessionRow = typeof waSessions.$inferSelect;
 
 interface RuntimeSession {
@@ -99,6 +128,14 @@ interface RuntimeSession {
   isStopping: boolean;
   pairingCode: string | null;
   generation: number;
+  signalCache: MeasuredSignalCacheStore;
+  msgRetryCounterCache: CompactSocketCache;
+  userDevicesCache: CompactSocketCache;
+  callOfferCache: CompactSocketCache;
+  credsBytes: number;
+  pendingSendCount: number;
+  startRssDeltaBytes: number;
+  lastActivityAt: number;
 }
 
 interface ExtractedMessage {
@@ -322,6 +359,69 @@ function extractMessageDetails(
   };
 }
 
+export interface HumanTypingBurst {
+  composingMs: number;
+  pauseAfterMs: number;
+}
+
+export interface HumanTypingPlan {
+  preReadPauseMs: number;
+  bursts: HumanTypingBurst[];
+}
+
+export function buildHumanTypingPlan(
+  textLength: number,
+  customDelayMs?: number,
+): HumanTypingPlan {
+  if (customDelayMs !== undefined && customDelayMs > 0) {
+    return {
+      preReadPauseMs: 300,
+      bursts: [
+        {
+          composingMs: Math.max(200, Math.round(customDelayMs * 0.75)),
+          pauseAfterMs: Math.max(150, Math.round(customDelayMs * 0.25)),
+        },
+      ],
+    };
+  }
+
+  const safeLen = Math.max(1, textLength);
+  const preReadPauseMs = randomIntBetween(350, 750);
+  const totalComposingMs = Math.min(
+    5500,
+    Math.max(1200, safeLen * randomIntBetween(45, 70)),
+  );
+
+  if (safeLen > 25) {
+    const firstRatio = randomIntBetween(55, 65) / 100;
+    const firstComposingMs = Math.round(totalComposingMs * firstRatio);
+    const secondComposingMs = Math.max(400, totalComposingMs - firstComposingMs);
+    return {
+      preReadPauseMs,
+      bursts: [
+        {
+          composingMs: firstComposingMs,
+          pauseAfterMs: randomIntBetween(650, 1300),
+        },
+        {
+          composingMs: secondComposingMs,
+          pauseAfterMs: randomIntBetween(500, 950),
+        },
+      ],
+    };
+  }
+
+  return {
+    preReadPauseMs,
+    bursts: [
+      {
+        composingMs: randomIntBetween(1100, 1800),
+        pauseAfterMs: randomIntBetween(450, 850),
+      },
+    ],
+  };
+}
+
 function getBoomStatusCode(error: unknown): number | undefined {
   if (!error || typeof error !== 'object') return undefined;
   const boom = error as Boom;
@@ -336,7 +436,281 @@ function getBoomStatusCode(error: unknown): number | undefined {
  */
 export class SessionManager implements ISessionManager {
   private readonly runtimes = new Map<string, RuntimeSession>();
+  private readonly sendQueues = new Map<string, Promise<void>>();
   private cachedVersion: { version: WAVersion; fetchedAt: number } | null = null;
+  private memoryGovernorTimer: ReturnType<typeof setInterval> | null = null;
+  private isEnforcingMemory = false;
+
+  constructor() {
+    this.memoryGovernorTimer = setInterval(() => {
+      void this.enforceMemoryBudget('periodic').catch((err) => {
+        managerLogger.warn({ err }, 'Periodic memory governor check failed');
+      });
+    }, MEMORY_GOVERNOR_INTERVAL_MS);
+    this.memoryGovernorTimer.unref?.();
+  }
+
+  private trimAllSessionCaches(fraction: number): number {
+    let evicted = 0;
+    for (const runtime of this.runtimes.values()) {
+      evicted += runtime.signalCache.trimOldest(fraction);
+      evicted += runtime.msgRetryCounterCache.trimOldest(fraction);
+      evicted += runtime.userDevicesCache.trimOldest(fraction);
+      evicted += runtime.callOfferCache.trimOldest(fraction);
+    }
+    return evicted;
+  }
+
+  private flushAllSessionCaches(): number {
+    let flushed = 0;
+    for (const runtime of this.runtimes.values()) {
+      flushed += runtime.signalCache.entryCount;
+      flushed += runtime.msgRetryCounterCache.entryCount;
+      flushed += runtime.userDevicesCache.entryCount;
+      flushed += runtime.callOfferCache.entryCount;
+      runtime.signalCache.flushAll();
+      runtime.msgRetryCounterCache.flushAll();
+      runtime.userDevicesCache.flushAll();
+      runtime.callOfferCache.flushAll();
+
+      if (runtime.status === 'CONNECTED') {
+        runtime.qr = null;
+        runtime.qrDataUrl = null;
+        runtime.qrUpdatedAt = null;
+      }
+    }
+    return flushed;
+  }
+
+  compactMemoryNow(): CompactMemoryResult {
+    const beforeRssMb = round2(process.memoryUsage().rss / (1024 * 1024));
+    const flushedCaches = this.flushAllSessionCaches();
+    runCompactGc(true);
+    const afterRssMb = round2(process.memoryUsage().rss / (1024 * 1024));
+    const freedMb = round2(Math.max(0, beforeRssMb - afterRssMb));
+
+    managerLogger.info(
+      {
+        beforeRssMb,
+        afterRssMb,
+        freedMb,
+        flushedCaches,
+        maxEngineRamMb: env.MAX_ENGINE_RAM_MB,
+      },
+      '[RAM-GOV] Optimasi RAM manual selesai',
+    );
+
+    return {
+      beforeRssMb,
+      afterRssMb,
+      freedMb,
+      flushedCaches,
+      maxEngineRamMb: env.MAX_ENGINE_RAM_MB,
+    };
+  }
+
+  private async enforceMemoryBudget(
+    reason: 'periodic' | 'admission',
+  ): Promise<void> {
+    if (reason === 'periodic' && this.isEnforcingMemory) {
+      return;
+    }
+
+    if (reason === 'periodic') {
+      this.isEnforcingMemory = true;
+    }
+
+    try {
+      const limitMb = env.MAX_ENGINE_RAM_MB;
+      const rssMb = () => process.memoryUsage().rss / (1024 * 1024);
+
+      if (rssMb() >= limitMb * MEMORY_TIER1_RATIO) {
+        const evicted = this.trimAllSessionCaches(0.5);
+        runCompactGc(false);
+        managerLogger.info(
+          { reason, rssMb: round2(rssMb()), limitMb, evicted },
+          '[RAM-GOV] Tier 1: memangkas cache sesi terlama (soft trim)',
+        );
+      }
+
+      if (rssMb() >= limitMb * MEMORY_TIER2_RATIO) {
+        const flushed = this.flushAllSessionCaches();
+        runCompactGc(true);
+        managerLogger.warn(
+          { reason, rssMb: round2(rssMb()), limitMb, flushed },
+          '[RAM-GOV] Tier 2: mengosongkan seluruh cache + GC agresif',
+        );
+      }
+
+      if (reason === 'admission') {
+        const currentRssMb = rssMb();
+        if (currentRssMb >= limitMb - MEMORY_ADMISSION_HEADROOM_MB) {
+          managerLogger.warn(
+            { reason, rssMb: round2(currentRssMb), limitMb },
+            '[RAM-GOV] Tier 3: menolak sesi baru karena batas RAM tercapai',
+          );
+          throw new EngineMemoryLimitError(currentRssMb, limitMb);
+        }
+        return;
+      }
+
+      // Tier 3 (periodic): hibernate longest-idle active sessions while over budget.
+      while (rssMb() > limitMb) {
+        let candidateId: string | null = null;
+        let oldestActivity = Infinity;
+
+        for (const [sessionId, runtime] of this.runtimes.entries()) {
+          if (runtime.socket !== null && runtime.pendingSendCount === 0) {
+            if (runtime.lastActivityAt < oldestActivity) {
+              oldestActivity = runtime.lastActivityAt;
+              candidateId = sessionId;
+            }
+          }
+        }
+
+        if (!candidateId) {
+          break;
+        }
+
+        const currentRssMb = round2(rssMb());
+        managerLogger.warn(
+          { sessionId: candidateId, rssMb: currentRssMb, limitMb },
+          '[RAM-GOV] Tier 3: menghibernasi sesi paling lama idle untuk menjaga batas RAM',
+        );
+
+        await this.stopRuntime(candidateId);
+        const runtime = this.runtimes.get(candidateId);
+        if (runtime) {
+          runtime.status = 'DISCONNECTED';
+        }
+
+        try {
+          const now = new Date();
+          const db = getDb();
+          const [updated] = await db
+            .update(waSessions)
+            .set({
+              status: 'DISCONNECTED',
+              lastDisconnectedAt: now,
+              lastError: 'Hibernated by memory governor (RAM limit)',
+              updatedAt: now,
+            })
+            .where(eq(waSessions.sessionId, candidateId))
+            .returning();
+
+          if (updated) {
+            this.emitSessionEvent(updated, 'session.disconnected', {
+              status: 'DISCONNECTED',
+              reason: 'memory_governor_hibernation',
+              rssMb: currentRssMb,
+              limitMb,
+            });
+          }
+        } catch (err) {
+          managerLogger.warn(
+            { sessionId: candidateId, err },
+            'Failed to persist hibernated session state',
+          );
+        }
+
+        runCompactGc(true);
+      }
+    } finally {
+      if (reason === 'periodic') {
+        this.isEnforcingMemory = false;
+      }
+    }
+  }
+
+  private enqueueSessionSend(sessionId: string, task: () => Promise<void>): void {
+    const runtime = this.runtimes.get(sessionId);
+    if (runtime) {
+      runtime.pendingSendCount += 1;
+    }
+
+    const prev = this.sendQueues.get(sessionId) ?? Promise.resolve();
+    const next = prev
+      .catch(() => {})
+      .then(async () => {
+        try {
+          await task();
+        } catch (err) {
+          managerLogger.error(
+            { sessionId, err },
+            'Background message send task failed',
+          );
+        }
+        await sleep(randomIntBetween(400, 900));
+      })
+      .finally(() => {
+        if (runtime) {
+          runtime.pendingSendCount = Math.max(0, runtime.pendingSendCount - 1);
+        }
+        if (this.sendQueues.get(sessionId) === next) {
+          this.sendQueues.delete(sessionId);
+        }
+      });
+    this.sendQueues.set(sessionId, next);
+  }
+
+  private async simulateHumanPresence(
+    sock: WASocket,
+    sessionId: string,
+    toJid: string,
+    presenceType: 'composing' | 'recording',
+    textLength: number,
+    customDelayMs?: number,
+  ): Promise<void> {
+    const plan = buildHumanTypingPlan(textLength, customDelayMs);
+
+    try {
+      managerLogger.info(
+        {
+          sessionId,
+          to: toJid,
+          preReadPauseMs: plan.preReadPauseMs,
+          bursts: plan.bursts.length,
+        },
+        '[TYPING] Membuka chat & jeda baca awal sebelum mengetik...',
+      );
+      await sock.sendPresenceUpdate('available', toJid);
+      await sleep(plan.preReadPauseMs);
+
+      for (let idx = 0; idx < plan.bursts.length; idx++) {
+        const burst = plan.bursts[idx]!;
+        managerLogger.info(
+          {
+            sessionId,
+            to: toJid,
+            step: `${idx + 1}/${plan.bursts.length}`,
+            mode: presenceType,
+            durationMs: burst.composingMs,
+          },
+          `[TYPING] Simulasi manusia: sedang ${presenceType === 'recording' ? 'merekam audio' : 'mengetik'}...`,
+        );
+        await sock.sendPresenceUpdate(presenceType, toJid);
+        await sleep(burst.composingMs);
+        managerLogger.info(
+          {
+            sessionId,
+            to: toJid,
+            step: `${idx + 1}/${plan.bursts.length}`,
+            pauseMs: burst.pauseAfterMs,
+          },
+          idx === plan.bursts.length - 1
+            ? '[TYPING] Simulasi manusia: berhenti mengetik, jeda sebentar sebelum klik kirim...'
+            : '[TYPING] Simulasi manusia: diam/jeda sebentar di tengah mengetik...',
+        );
+        await sock.sendPresenceUpdate('paused', toJid);
+        await sleep(burst.pauseAfterMs);
+      }
+    } catch (err) {
+      managerLogger.debug(
+        { sessionId, toJid, presenceType, err },
+        'Failed to simulate human presence; continuing with message send',
+      );
+    }
+  }
 
   private async resolveWaVersion(): Promise<WAVersion> {
     const now = Date.now();
@@ -367,6 +741,10 @@ export class SessionManager implements ISessionManager {
   ): RuntimeSession {
     let runtime = this.runtimes.get(sessionId);
     if (!runtime) {
+      const signalCache = env.WA_LOW_MEMORY_MODE
+        ? new MeasuredSignalCacheStore({ max: 240, ttlMs: 90_000 })
+        : new MeasuredSignalCacheStore({ max: 1000, ttlMs: 5 * 60 * 1000 });
+
       runtime = {
         socket: null,
         qr: null,
@@ -378,6 +756,14 @@ export class SessionManager implements ISessionManager {
         isStopping: false,
         pairingCode: null,
         generation: 0,
+        signalCache,
+        msgRetryCounterCache: new CompactSocketCache(96, 10 * 60 * 1000),
+        userDevicesCache: new CompactSocketCache(96, 3 * 60 * 1000),
+        callOfferCache: new CompactSocketCache(24, 60 * 1000),
+        credsBytes: 0,
+        pendingSendCount: 0,
+        startRssDeltaBytes: 0,
+        lastActivityAt: Date.now(),
       };
       this.runtimes.set(sessionId, runtime);
     }
@@ -391,8 +777,56 @@ export class SessionManager implements ISessionManager {
     }
   }
 
-  private toSessionSummary(row: SessionRow): SessionSummary {
+  private computeAllSessionMemoryMetrics(
+    extraSessionIds: string[] = [],
+  ): Map<string, SessionMemoryMetrics> {
+    const ids = new Set<string>(this.runtimes.keys());
+    for (const id of extraSessionIds) {
+      ids.add(id);
+    }
+
+    const inputs: SessionMemoryInput[] = [];
+    for (const sessionId of ids) {
+      const runtime = this.runtimes.get(sessionId);
+      const isActiveSocket = Boolean(runtime?.socket);
+      const qrBytes = runtime
+        ? ((runtime.qr?.length ?? 0) + (runtime.qrDataUrl?.length ?? 0)) * 2
+        : 0;
+
+      inputs.push({
+        sessionId,
+        isActiveSocket,
+        cachedKeys: runtime
+          ? runtime.signalCache.entryCount +
+            runtime.msgRetryCounterCache.entryCount +
+            runtime.userDevicesCache.entryCount +
+            runtime.callOfferCache.entryCount
+          : 0,
+        signalCacheBytes: runtime
+          ? runtime.signalCache.totalBytes +
+            runtime.msgRetryCounterCache.totalBytes +
+            runtime.userDevicesCache.totalBytes +
+            runtime.callOfferCache.totalBytes
+          : 0,
+        credsBytes: runtime?.credsBytes ?? 0,
+        qrBytes,
+        queuedMessages: runtime?.pendingSendCount ?? 0,
+        startRssDeltaBytes: runtime?.startRssDeltaBytes ?? 0,
+      });
+    }
+
+    return computeSessionMemoryMap(inputs, process.memoryUsage().rss);
+  }
+
+  private toSessionSummary(
+    row: SessionRow,
+    memoryMap?: Map<string, SessionMemoryMetrics>,
+  ): SessionSummary {
     const runtime = this.runtimes.get(row.sessionId);
+    const memory =
+      memoryMap?.get(row.sessionId) ??
+      this.computeAllSessionMemoryMetrics([row.sessionId]).get(row.sessionId);
+
     return {
       id: row.id,
       sessionId: row.sessionId,
@@ -415,6 +849,7 @@ export class SessionManager implements ISessionManager {
       lastError: row.lastError ?? null,
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
+      memory,
     };
   }
 
@@ -484,16 +919,46 @@ export class SessionManager implements ISessionManager {
     }
 
     const db = getDb();
+    const rssBefore = process.memoryUsage().rss;
+    runtime.credsBytes = serializeBaileysData(state.creds).length * 2;
+
+    runtime.lastActivityAt = Date.now();
+    managerLogger.info(
+      {
+        sessionId,
+        waVersion: version.join('.'),
+        lowMemory: env.WA_LOW_MEMORY_MODE,
+      },
+      '[SESSION] Membuka koneksi socket WhatsApp...',
+    );
     const sock = makeWASocket({
       version,
       logger: baileysLogger,
       auth: {
         creds: state.creds,
-        keys: makeCacheableSignalKeyStore(state.keys, baileysLogger),
+        keys: makeCacheableSignalKeyStore(
+          state.keys,
+          baileysLogger,
+          runtime.signalCache,
+        ),
       },
+      msgRetryCounterCache: runtime.msgRetryCounterCache,
+      userDevicesCache: runtime.userDevicesCache,
+      callOfferCache: runtime.callOfferCache,
       browser: Browsers.ubuntu(env.WA_BROWSER_NAME),
       syncFullHistory: false,
       markOnlineOnConnect: false,
+      ...(env.WA_LOW_MEMORY_MODE
+        ? {
+            shouldSyncHistoryMessage: () => false,
+            shouldIgnoreJid: (jid: string) =>
+              jid === 'status@broadcast' ||
+              jid.endsWith('@broadcast') ||
+              jid.endsWith('@newsletter'),
+            recentMessageCache: { maxMessages: 16, ttlMs: 120_000 },
+            generateHighQualityLinkPreview: false,
+          }
+        : {}),
       getMessage: async (key) => {
         if (!key.remoteJid || !key.id) return undefined;
         try {
@@ -524,11 +989,63 @@ export class SessionManager implements ISessionManager {
       },
     });
 
+    runtime.startRssDeltaBytes = Math.max(
+      0,
+      process.memoryUsage().rss - rssBefore,
+    );
     runtime.socket = sock;
     runtime.status = 'INITIALIZING';
 
     sock.ev.on('creds.update', () => {
       if (runtime.generation !== generation) return;
+      runtime.credsBytes = serializeBaileysData(state.creds).length * 2;
+
+      if (
+        (runtime.status === 'QR_READY' ||
+          runtime.status === 'PAIRING_CODE_READY') &&
+        Boolean(state.creds.me || state.creds.account || state.creds.registered)
+      ) {
+        runtime.qr = null;
+        runtime.qrDataUrl = null;
+        runtime.qrUpdatedAt = null;
+        runtime.pairingCode = null;
+        runtime.status = 'CONNECTING';
+
+        managerLogger.info(
+          { sessionId },
+          '[CONNECTING] Scan/Pairing terdeteksi! Sedang sinkronisasi perangkat, mohon tunggu...',
+        );
+
+        void (async () => {
+          const now = new Date();
+          await db
+            .update(waSessions)
+            .set({ status: 'CONNECTING', updatedAt: now })
+            .where(eq(waSessions.sessionId, sessionId));
+
+          const latest = await this.fetchSessionRow(sessionId);
+          if (latest) {
+            this.emitSessionEvent(latest, 'session.connecting', {
+              status: 'CONNECTING',
+              reason: 'qr_scanned_syncing',
+            });
+          }
+        })().catch((err) => {
+          managerLogger.warn(
+            { sessionId, err },
+            'Failed to transition session to CONNECTING after creds update',
+          );
+        });
+      }
+
+      if (
+        Array.isArray(state.creds.processedHistoryMessages) &&
+        state.creds.processedHistoryMessages.length > 15
+      ) {
+        state.creds.processedHistoryMessages =
+          state.creds.processedHistoryMessages.slice(-15);
+      }
+
       void saveCreds().catch((err) => {
         managerLogger.error({ sessionId, err }, 'Failed to persist auth creds');
       });
@@ -604,6 +1121,7 @@ export class SessionManager implements ISessionManager {
     generation: number,
   ): Promise<void> {
     if (runtime.generation !== generation) return;
+    runtime.lastActivityAt = Date.now();
 
     const db = getDb();
     const latestSession = await this.fetchSessionRow(sessionId);
@@ -630,6 +1148,11 @@ export class SessionManager implements ISessionManager {
         .set({ status: 'QR_READY', updatedAt: now })
         .where(eq(waSessions.sessionId, sessionId));
 
+      managerLogger.info(
+        { sessionId },
+        '[QR] QR Code baru siap dipindai dari aplikasi WhatsApp',
+      );
+
       this.emitSessionEvent(latestSession, 'session.qr', {
         status: 'QR_READY',
         qr: update.qr,
@@ -646,6 +1169,11 @@ export class SessionManager implements ISessionManager {
         .update(waSessions)
         .set({ status: 'CONNECTING', updatedAt: now })
         .where(eq(waSessions.sessionId, sessionId));
+
+      managerLogger.info(
+        { sessionId },
+        '[CONNECTING] Sedang menyambungkan ke server WhatsApp...',
+      );
 
       this.emitSessionEvent(latestSession, 'session.connecting', {
         status: 'CONNECTING',
@@ -678,6 +1206,11 @@ export class SessionManager implements ISessionManager {
         })
         .where(eq(waSessions.sessionId, sessionId))
         .returning();
+
+      managerLogger.info(
+        { sessionId, phoneNumber, pushName, jid },
+        '[CONNECTED] Sesi WhatsApp AKTIF & siap mengirim/menerima pesan!',
+      );
 
       this.emitSessionEvent(updatedSession ?? latestSession, 'session.connected', {
         status: 'CONNECTED',
@@ -747,6 +1280,11 @@ export class SessionManager implements ISessionManager {
           .where(eq(waSessions.sessionId, sessionId))
           .returning();
 
+        managerLogger.warn(
+          { sessionId, statusCode },
+          '[LOGGED-OUT] Perangkat logout dari WhatsApp — kredensial sesi dibersihkan',
+        );
+
         this.emitSessionEvent(
           updatedSession ?? latestSession,
           'session.logged_out',
@@ -756,6 +1294,35 @@ export class SessionManager implements ISessionManager {
             error: errorMessage,
           },
         );
+        return;
+      }
+
+      if (statusCode === DisconnectReason.restartRequired) {
+        runtime.status = 'CONNECTING';
+        await db
+          .update(waSessions)
+          .set({
+            status: 'CONNECTING',
+            lastDisconnectedAt: now,
+            lastError: errorMessage,
+            updatedAt: now,
+          })
+          .where(eq(waSessions.sessionId, sessionId));
+
+        managerLogger.info(
+          { sessionId, delayMs: RESTART_REQUIRED_DELAY_MS },
+          '[CONNECTING] Pairing diterima (515), menyambung ulang socket dalam 500ms...',
+        );
+
+        this.emitSessionEvent(latestSession, 'session.connecting', {
+          status: 'CONNECTING',
+          reason: 'restart_required_after_scan',
+          statusCode,
+          reconnecting: true,
+          reconnectDelayMs: RESTART_REQUIRED_DELAY_MS,
+        });
+
+        this.scheduleReconnect(sessionId, runtime, RESTART_REQUIRED_DELAY_MS);
         return;
       }
 
@@ -773,15 +1340,7 @@ export class SessionManager implements ISessionManager {
       let reconnecting = false;
       let reconnectDelayMs: number | null = null;
 
-      if (statusCode === DisconnectReason.restartRequired) {
-        reconnecting = true;
-        reconnectDelayMs = RESTART_REQUIRED_DELAY_MS;
-        managerLogger.info(
-          { sessionId, statusCode, delayMs: reconnectDelayMs },
-          'Restart required after pairing; reconnecting quickly',
-        );
-        this.scheduleReconnect(sessionId, runtime, reconnectDelayMs);
-      } else if (
+      if (
         latestSession.autoReconnect &&
         runtime.reconnectAttempts < MAX_RECONNECT_ATTEMPTS
       ) {
@@ -789,23 +1348,24 @@ export class SessionManager implements ISessionManager {
         const attempt = runtime.reconnectAttempts;
         runtime.reconnectAttempts += 1;
         reconnectDelayMs = Math.min(MAX_RECONNECT_DELAY_MS, 1000 * 2 ** attempt);
-        managerLogger.warn(
-          {
-            sessionId,
-            statusCode,
-            attempt: runtime.reconnectAttempts,
-            maxAttempts: MAX_RECONNECT_ATTEMPTS,
-            delayMs: reconnectDelayMs,
-          },
-          'Connection closed; scheduling exponential backoff reconnect',
-        );
         this.scheduleReconnect(sessionId, runtime, reconnectDelayMs);
       } else if (latestSession.autoReconnect) {
         managerLogger.error(
           { sessionId, statusCode, attempts: runtime.reconnectAttempts },
-          'Max reconnect attempts reached; stopping auto-reconnect',
+          '[DISCONNECTED] Batas percobaan reconnect tercapai; auto-reconnect dihentikan',
         );
       }
+
+      managerLogger.warn(
+        {
+          sessionId,
+          statusCode,
+          reconnecting,
+          reconnectDelayMs,
+          error: errorMessage,
+        },
+        '[DISCONNECTED] Koneksi WhatsApp terputus',
+      );
 
       this.emitSessionEvent(latestSession, 'session.disconnected', {
         status: 'DISCONNECTED',
@@ -822,6 +1382,11 @@ export class SessionManager implements ISessionManager {
     messages: WAMessage[],
   ): Promise<void> {
     if (messages.length === 0) return;
+
+    const runtime = this.runtimes.get(sessionId);
+    if (runtime) {
+      runtime.lastActivityAt = Date.now();
+    }
 
     const db = getDb();
     const sessionRow = await this.fetchSessionRow(sessionId);
@@ -875,6 +1440,17 @@ export class SessionManager implements ISessionManager {
       }
 
       if (!fromMe && remoteJid !== 'status@broadcast') {
+        managerLogger.info(
+          {
+            sessionId,
+            from: extractPhoneFromJid(participantJid ?? remoteJid) ?? remoteJid,
+            pushName: msg.pushName ?? undefined,
+            type: extracted.messageType,
+            preview: previewText(extracted.textContent),
+            messageId: waMessageId,
+          },
+          '[MSG-IN] Pesan WhatsApp baru diterima!',
+        );
         this.emitSessionEvent(sessionRow, 'message.received', {
           messageId: waMessageId,
           remoteJid,
@@ -938,6 +1514,17 @@ export class SessionManager implements ISessionManager {
         );
       }
 
+      managerLogger.info(
+        {
+          sessionId,
+          messageId: waMessageId,
+          to: remoteJid,
+          status: mappedStatus,
+          externalRef: externalRef ?? undefined,
+        },
+        `[MSG-STATUS] Status pesan diperbarui -> ${mappedStatus}`,
+      );
+
       this.emitSessionEvent(sessionRow, 'message.status', {
         messageId: waMessageId,
         remoteJid,
@@ -970,6 +1557,11 @@ export class SessionManager implements ISessionManager {
     runtime.qr = null;
     runtime.qrDataUrl = null;
     runtime.qrUpdatedAt = null;
+    runtime.signalCache.flushAll();
+    runtime.msgRetryCounterCache.flushAll();
+    runtime.userDevicesCache.flushAll();
+    runtime.callOfferCache.flushAll();
+    runtime.startRssDeltaBytes = 0;
 
     if (sock) {
       try {
@@ -1084,6 +1676,11 @@ export class SessionManager implements ISessionManager {
   }
 
   async shutdownAll(): Promise<void> {
+    if (this.memoryGovernorTimer) {
+      clearInterval(this.memoryGovernorTimer);
+      this.memoryGovernorTimer = null;
+    }
+
     const sessionIds = Array.from(this.runtimes.keys());
     managerLogger.info(
       { count: sessionIds.length },
@@ -1094,6 +1691,8 @@ export class SessionManager implements ISessionManager {
   }
 
   async createSession(input: CreateSessionInput): Promise<SessionSummary> {
+    await this.enforceMemoryBudget('admission');
+
     const db = getDb();
     const normalizedPhone = input.phoneNumber
       ? normalizePhoneNumber(input.phoneNumber)
@@ -1151,7 +1750,10 @@ export class SessionManager implements ISessionManager {
             .from(waSessions)
             .orderBy(desc(waSessions.createdAt));
 
-    return rows.map((row) => this.toSessionSummary(row));
+    const memoryMap = this.computeAllSessionMemoryMetrics(
+      rows.map((row) => row.sessionId),
+    );
+    return rows.map((row) => this.toSessionSummary(row, memoryMap));
   }
 
   async getSession(sessionId: string): Promise<SessionSummary | null> {
@@ -1195,6 +1797,11 @@ export class SessionManager implements ISessionManager {
     runtime.pairingCode = pairingCode;
     runtime.status = 'PAIRING_CODE_READY';
 
+    managerLogger.info(
+      { sessionId, phoneNumber: normalizedPhone, pairingCode },
+      '[PAIRING] Kode pairing 8 digit siap dimasukkan di HP',
+    );
+
     const db = getDb();
     const [updated] = await db
       .update(waSessions)
@@ -1222,6 +1829,7 @@ export class SessionManager implements ISessionManager {
 
   async restartSession(sessionId: string): Promise<SessionSummary> {
     await this.requireSessionRow(sessionId);
+    await this.enforceMemoryBudget('admission');
     await this.stopRuntime(sessionId);
 
     const runtime = this.getOrCreateRuntime(sessionId);
@@ -1357,25 +1965,262 @@ export class SessionManager implements ISessionManager {
     return this.toSessionSummary(updated);
   }
 
+  private async finalizeQueuedMessageSent(params: {
+    rowId: string;
+    sessionId: string;
+    queueMessageId: string;
+    realMessageId: string;
+    remoteJid: string;
+    textContent: string | null;
+    mediaMeta: Record<string, unknown> | null;
+    rawMessage: string | null;
+    externalRef: string | null;
+    messageTimestamp: Date;
+  }): Promise<void> {
+    const db = getDb();
+    const now = new Date();
+
+    try {
+      await db
+        .update(waMessages)
+        .set({
+          waMessageId: params.realMessageId,
+          remoteJid: params.remoteJid,
+          rawMessage: params.rawMessage,
+          status: 'SENT',
+          messageTimestamp: params.messageTimestamp,
+          updatedAt: now,
+        })
+        .where(eq(waMessages.id, params.rowId));
+    } catch {
+      // Unique conflict likely occurred because messages.upsert already persisted realMessageId.
+      try {
+        await db.delete(waMessages).where(eq(waMessages.id, params.rowId));
+        await db
+          .update(waMessages)
+          .set({
+            externalRef: params.externalRef,
+            textContent: params.textContent,
+            mediaMeta: params.mediaMeta,
+            rawMessage: params.rawMessage,
+            status: 'SENT',
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(waMessages.sessionId, params.sessionId),
+              eq(waMessages.remoteJid, params.remoteJid),
+              eq(waMessages.waMessageId, params.realMessageId),
+              eq(waMessages.fromMe, true),
+            ),
+          );
+      } catch (reconcileErr) {
+        managerLogger.warn(
+          {
+            sessionId: params.sessionId,
+            queueMessageId: params.queueMessageId,
+            realMessageId: params.realMessageId,
+            err: reconcileErr,
+          },
+          'Failed to reconcile queued message after unique conflict',
+        );
+      }
+    }
+  }
+
   async sendText(
     sessionId: string,
     input: SendTextInput,
   ): Promise<SendMessageResult> {
     const sessionRow = await this.requireSessionRow(sessionId);
     const sock = this.requireConnectedSocket(sessionId);
+    const runtime = this.runtimes.get(sessionId);
+    if (runtime) runtime.lastActivityAt = Date.now();
     const toJid = toUserJid(input.to);
+    const isAsync = input.async !== false;
 
-    if (input.typingDelayMs && input.typingDelayMs > 0) {
-      try {
-        await sock.sendPresenceUpdate('composing', toJid);
-        await sleep(input.typingDelayMs);
-        await sock.sendPresenceUpdate('paused', toJid);
-      } catch (err) {
-        managerLogger.debug(
-          { sessionId, toJid, err },
-          'Failed to send typing presence update; continuing with message send',
-        );
-      }
+    if (isAsync) {
+      const queueMessageId = `q_${randomUUID()}`;
+      const now = new Date();
+      const db = getDb();
+
+      const [inserted] = await db
+        .insert(waMessages)
+        .values({
+          sessionId,
+          waMessageId: queueMessageId,
+          remoteJid: toJid,
+          fromMe: true,
+          direction: 'outbound',
+          messageType: 'text',
+          textContent: input.text,
+          status: 'QUEUED',
+          externalRef: input.externalRef ?? null,
+          messageTimestamp: now,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning({ id: waMessages.id });
+
+      const rowId = inserted.id;
+
+      this.enqueueSessionSend(sessionId, async () => {
+        try {
+          await db
+            .update(waMessages)
+            .set({ status: 'SENDING', updatedAt: new Date() })
+            .where(eq(waMessages.id, rowId));
+
+          managerLogger.info(
+            {
+              sessionId,
+              queueId: queueMessageId,
+              to: toJid,
+              type: 'text',
+              preview: previewText(input.text),
+            },
+            '[MSG-PROCESS] Memulai proses pengiriman pesan dari antrean...',
+          );
+
+          const activeSock = this.requireConnectedSocket(sessionId);
+
+          if (
+            input.simulateTyping !== false ||
+            (input.typingDelayMs !== undefined && input.typingDelayMs > 0)
+          ) {
+            await this.simulateHumanPresence(
+              activeSock,
+              sessionId,
+              toJid,
+              'composing',
+              input.text.length,
+              input.typingDelayMs,
+            );
+          }
+
+          const quoted = input.quotedMessageId
+            ? await this.loadQuotedMessage(
+                sessionId,
+                toJid,
+                input.quotedMessageId,
+              )
+            : undefined;
+
+          const sent = await activeSock.sendMessage(
+            toJid,
+            { text: input.text },
+            quoted ? { quoted } : undefined,
+          );
+
+          const realMessageId = sent?.key?.id ?? queueMessageId;
+          const remoteJid = sent?.key?.remoteJid ?? toJid;
+          const rawMessage = sent?.message
+            ? serializeBaileysData(sent.message)
+            : null;
+          const messageTimestamp =
+            toTimestampDate(sent?.messageTimestamp) ?? new Date();
+
+          await this.finalizeQueuedMessageSent({
+            rowId,
+            sessionId,
+            queueMessageId,
+            realMessageId,
+            remoteJid,
+            textContent: input.text,
+            mediaMeta: null,
+            rawMessage,
+            externalRef: input.externalRef ?? null,
+            messageTimestamp,
+          });
+
+          managerLogger.info(
+            {
+              sessionId,
+              messageId: realMessageId,
+              to: remoteJid,
+              type: 'text',
+              preview: previewText(input.text),
+              externalRef: input.externalRef ?? undefined,
+            },
+            '[MSG-SENT] Pesan berhasil dikirim ke WhatsApp!',
+          );
+
+          this.emitSessionEvent(sessionRow, 'message.sent', {
+            messageId: realMessageId,
+            queueId: queueMessageId,
+            toJid: remoteJid,
+            type: 'text',
+            text: input.text,
+            externalRef: input.externalRef ?? null,
+            status: 'SENT',
+          });
+        } catch (err) {
+          managerLogger.error(
+            {
+              sessionId,
+              queueId: queueMessageId,
+              to: toJid,
+              preview: previewText(input.text),
+              err,
+            },
+            '[MSG-ERROR] Gagal mengirim pesan di background!',
+          );
+          const errorMessage = err instanceof Error ? err.message : String(err);
+          await db
+            .update(waMessages)
+            .set({
+              status: 'FAILED',
+              errorMessage,
+              updatedAt: new Date(),
+            })
+            .where(eq(waMessages.id, rowId))
+            .catch(() => {});
+
+          this.emitSessionEvent(sessionRow, 'message.status', {
+            messageId: queueMessageId,
+            remoteJid: toJid,
+            fromMe: true,
+            status: 'FAILED',
+            error: errorMessage,
+            externalRef: input.externalRef ?? null,
+          });
+        }
+      });
+
+      managerLogger.info(
+        {
+          sessionId,
+          queueId: queueMessageId,
+          to: toJid,
+          type: 'text',
+          preview: previewText(input.text),
+          pendingQueue: runtime?.pendingSendCount,
+          externalRef: input.externalRef ?? undefined,
+        },
+        '[MSG-QUEUE] Pesan masuk antrean background',
+      );
+
+      return {
+        messageId: queueMessageId,
+        toJid,
+        status: 'QUEUED',
+        queued: true,
+        ...(input.externalRef ? { externalRef: input.externalRef } : {}),
+      };
+    }
+
+    if (
+      input.simulateTyping === true ||
+      (input.typingDelayMs !== undefined && input.typingDelayMs > 0)
+    ) {
+      await this.simulateHumanPresence(
+        sock,
+        sessionId,
+        toJid,
+        'composing',
+        input.text.length,
+        input.typingDelayMs,
+      );
     }
 
     const quoted = input.quotedMessageId
@@ -1425,6 +2270,18 @@ export class SessionManager implements ISessionManager {
         },
       });
 
+    managerLogger.info(
+      {
+        sessionId,
+        messageId,
+        to: sent?.key?.remoteJid ?? toJid,
+        type: 'text',
+        preview: previewText(input.text),
+        externalRef: input.externalRef ?? undefined,
+      },
+      '[MSG-SENT] Pesan berhasil dikirim ke WhatsApp!',
+    );
+
     this.emitSessionEvent(sessionRow, 'message.sent', {
       messageId,
       toJid,
@@ -1438,6 +2295,7 @@ export class SessionManager implements ISessionManager {
       messageId,
       toJid,
       status: 'SENT',
+      queued: false,
       ...(input.externalRef ? { externalRef: input.externalRef } : {}),
     };
   }
@@ -1448,6 +2306,8 @@ export class SessionManager implements ISessionManager {
   ): Promise<SendMediaResult> {
     const sessionRow = await this.requireSessionRow(sessionId);
     const sock = this.requireConnectedSocket(sessionId);
+    const runtime = this.runtimes.get(sessionId);
+    if (runtime) runtime.lastActivityAt = Date.now();
     const toJid = toUserJid(input.to);
 
     if (!input.mediaUrl && !input.mediaBase64) {
@@ -1491,9 +2351,6 @@ export class SessionManager implements ISessionManager {
         break;
     }
 
-    const sent = await sock.sendMessage(toJid, content);
-    const messageId = sent?.key?.id ?? randomUUID();
-    const now = new Date();
     const mediaMeta: Record<string, unknown> = {
       type: input.type,
       mimeType: input.mimeType ?? null,
@@ -1501,6 +2358,180 @@ export class SessionManager implements ISessionManager {
       mediaUrl: input.mediaUrl ?? null,
       ptt: input.ptt ?? false,
     };
+    const presenceType: 'composing' | 'recording' =
+      input.type === 'audio' && input.ptt ? 'recording' : 'composing';
+    const textLength = (input.caption ?? input.fileName ?? '').length || 20;
+    const isAsync = input.async !== false;
+
+    if (isAsync) {
+      const queueMessageId = `q_${randomUUID()}`;
+      const now = new Date();
+      const db = getDb();
+
+      const [inserted] = await db
+        .insert(waMessages)
+        .values({
+          sessionId,
+          waMessageId: queueMessageId,
+          remoteJid: toJid,
+          fromMe: true,
+          direction: 'outbound',
+          messageType: input.type,
+          textContent: input.caption ?? null,
+          mediaMeta,
+          status: 'QUEUED',
+          externalRef: input.externalRef ?? null,
+          messageTimestamp: now,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning({ id: waMessages.id });
+
+      const rowId = inserted.id;
+
+      this.enqueueSessionSend(sessionId, async () => {
+        try {
+          await db
+            .update(waMessages)
+            .set({ status: 'SENDING', updatedAt: new Date() })
+            .where(eq(waMessages.id, rowId));
+
+          managerLogger.info(
+            {
+              sessionId,
+              queueId: queueMessageId,
+              to: toJid,
+              type: input.type,
+              preview: previewText(input.caption),
+            },
+            '[MSG-PROCESS] Memulai proses pengiriman pesan dari antrean...',
+          );
+
+          const activeSock = this.requireConnectedSocket(sessionId);
+
+          if (input.simulateTyping !== false) {
+            await this.simulateHumanPresence(
+              activeSock,
+              sessionId,
+              toJid,
+              presenceType,
+              textLength,
+            );
+          }
+
+          const sent = await activeSock.sendMessage(toJid, content);
+          const realMessageId = sent?.key?.id ?? queueMessageId;
+          const remoteJid = sent?.key?.remoteJid ?? toJid;
+          const rawMessage = sent?.message
+            ? serializeBaileysData(sent.message)
+            : null;
+          const messageTimestamp =
+            toTimestampDate(sent?.messageTimestamp) ?? new Date();
+
+          await this.finalizeQueuedMessageSent({
+            rowId,
+            sessionId,
+            queueMessageId,
+            realMessageId,
+            remoteJid,
+            textContent: input.caption ?? null,
+            mediaMeta,
+            rawMessage,
+            externalRef: input.externalRef ?? null,
+            messageTimestamp,
+          });
+
+          managerLogger.info(
+            {
+              sessionId,
+              messageId: realMessageId,
+              to: remoteJid,
+              type: input.type,
+              preview: previewText(input.caption),
+              externalRef: input.externalRef ?? undefined,
+            },
+            '[MSG-SENT] Pesan berhasil dikirim ke WhatsApp!',
+          );
+
+          this.emitSessionEvent(sessionRow, 'message.sent', {
+            messageId: realMessageId,
+            queueId: queueMessageId,
+            toJid: remoteJid,
+            type: input.type,
+            caption: input.caption ?? null,
+            mediaMeta,
+            externalRef: input.externalRef ?? null,
+            status: 'SENT',
+          });
+        } catch (err) {
+          managerLogger.error(
+            {
+              sessionId,
+              queueId: queueMessageId,
+              to: toJid,
+              preview: previewText(input.caption),
+              err,
+            },
+            '[MSG-ERROR] Gagal mengirim pesan di background!',
+          );
+          const errorMessage = err instanceof Error ? err.message : String(err);
+          await db
+            .update(waMessages)
+            .set({
+              status: 'FAILED',
+              errorMessage,
+              updatedAt: new Date(),
+            })
+            .where(eq(waMessages.id, rowId))
+            .catch(() => {});
+
+          this.emitSessionEvent(sessionRow, 'message.status', {
+            messageId: queueMessageId,
+            remoteJid: toJid,
+            fromMe: true,
+            status: 'FAILED',
+            error: errorMessage,
+            externalRef: input.externalRef ?? null,
+          });
+        }
+      });
+
+      managerLogger.info(
+        {
+          sessionId,
+          queueId: queueMessageId,
+          to: toJid,
+          type: input.type,
+          preview: previewText(input.caption),
+          pendingQueue: runtime?.pendingSendCount,
+          externalRef: input.externalRef ?? undefined,
+        },
+        '[MSG-QUEUE] Pesan masuk antrean background',
+      );
+
+      return {
+        messageId: queueMessageId,
+        toJid,
+        status: 'QUEUED',
+        queued: true,
+        type: input.type,
+        ...(input.externalRef ? { externalRef: input.externalRef } : {}),
+      };
+    }
+
+    if (input.simulateTyping === true) {
+      await this.simulateHumanPresence(
+        sock,
+        sessionId,
+        toJid,
+        presenceType,
+        textLength,
+      );
+    }
+
+    const sent = await sock.sendMessage(toJid, content);
+    const messageId = sent?.key?.id ?? randomUUID();
+    const now = new Date();
 
     const db = getDb();
     await db
@@ -1538,6 +2569,18 @@ export class SessionManager implements ISessionManager {
         },
       });
 
+    managerLogger.info(
+      {
+        sessionId,
+        messageId,
+        to: sent?.key?.remoteJid ?? toJid,
+        type: input.type,
+        preview: previewText(input.caption),
+        externalRef: input.externalRef ?? undefined,
+      },
+      '[MSG-SENT] Pesan berhasil dikirim ke WhatsApp!',
+    );
+
     this.emitSessionEvent(sessionRow, 'message.sent', {
       messageId,
       toJid,
@@ -1552,6 +2595,7 @@ export class SessionManager implements ISessionManager {
       messageId,
       toJid,
       status: 'SENT',
+      queued: false,
       type: input.type,
       ...(input.externalRef ? { externalRef: input.externalRef } : {}),
     };
@@ -1573,6 +2617,11 @@ export class SessionManager implements ISessionManager {
     const items = [...input.messages];
 
     void (async () => {
+      managerLogger.info(
+        { sessionId, batchId, total: items.length },
+        `[BULK] Memulai antrean bulk (${items.length} pesan)...`,
+      );
+
       for (let i = 0; i < items.length; i++) {
         const item = items[i];
         if (!item) continue;
@@ -1580,6 +2629,11 @@ export class SessionManager implements ISessionManager {
         if (i > 0) {
           await sleep(randomIntBetween(minDelayMs, maxDelayMs));
         }
+
+        managerLogger.info(
+          { sessionId, batchId, index: i + 1, total: items.length, to: item.to },
+          `[BULK] Mengirim item ${i + 1}/${items.length} ke ${item.to}...`,
+        );
 
         try {
           if (item.type && (item.mediaUrl || item.mediaBase64)) {
@@ -1592,6 +2646,7 @@ export class SessionManager implements ISessionManager {
               fileName: item.fileName,
               caption: item.caption ?? item.text,
               externalRef: item.externalRef,
+              async: false,
             });
           } else if (item.text) {
             await this.sendText(sessionId, {
@@ -1599,24 +2654,25 @@ export class SessionManager implements ISessionManager {
               text: item.text,
               externalRef: item.externalRef,
               typingDelayMs: item.typingDelayMs,
+              async: false,
             });
           } else {
             managerLogger.warn(
               { sessionId, batchId, index: i, to: item.to },
-              'Skipping bulk message item with neither text nor media payload',
+              '[BULK] Melewati item bulk tanpa teks maupun media',
             );
           }
         } catch (err) {
           managerLogger.error(
             { sessionId, batchId, index: i, to: item.to, err },
-            'Failed to send bulk message item',
+            '[BULK] Gagal mengirim item bulk',
           );
         }
       }
 
       managerLogger.info(
         { sessionId, batchId, total: items.length },
-        'Bulk message batch finished',
+        `[BULK] Selesai memproses batch ${batchId}!`,
       );
     })();
 

@@ -182,6 +182,8 @@ curl -s -X POST "$BASE_URL/api/v1/sessions" \
 
 ### Lihat Daftar, Filter, & Detail Sesi
 
+Setiap item sesi yang dikembalikan juga menyertakan objek `memory` (`isActiveSocket`, `ramMb`, `stateKb`, `cachedKeys`, `queuedMessages`, `percentOfProcessRss`) untuk memantau konsumsi RAM live per sesi.
+
 ```bash
 # Semua sesi
 curl -s "$BASE_URL/api/v1/sessions" \
@@ -249,27 +251,58 @@ Event yang dikirimkan secara real-time antara lain `status` awal, `session.qr`, 
 
 ## 5. Kirim Pesan & Cek Nomor WhatsApp
 
+> **Default Baru — Async Background Queue & Simulasi Mengetik Manusia**
+>
+> Endpoint `POST /messages/text` dan `POST /messages/media` kini secara default berjalan dalam mode:
+> - **`async: true` (default)** — Pesan langsung dimasukkan ke antrean background per-sesi dan API segera merespons **HTTP `202 Accepted`** dengan `{ status: "QUEUED", queued: true }`, tanpa menahan koneksi HTTP klien. Perubahan status berikutnya (`SENT`, `DELIVERY_ACK`, `READ`, atau `FAILED`) dikirim lewat webhook / SSE dan tercatat di `GET /messages`.
+> - **`simulateTyping: true` (default)** — Sebelum mengirim, gateway menjalankan **simulasi mengetik manusia multi-burst** (`available` → `composing` → diam/jeda `paused` → `composing` → diam sebentar → kirim) untuk mengurangi risiko deteksi bot.
+>
+> Jika aplikasi Anda membutuhkan pengiriman **synchronous** (menunggu pesan benar-benar terkirim sebelum HTTP selesai), kirim `"async": false` (respons **HTTP `201 Created`**, `{ status: "SENT", queued: false }`). Jika ingin mengirim **instan tanpa indikator mengetik**, kirim `"simulateTyping": false`.
+
 ### A. Kirim Pesan Teks (`POST /messages/text`)
 
 ```bash
-curl -s -X POST "$BASE_URL/api/v1/sessions/$SESSION_ID/messages/text" \
+# 1. Default (async background queue -> 202 Accepted, QUEUED + simulasi mengetik manusia)
+curl -i -s -X POST "$BASE_URL/api/v1/sessions/$SESSION_ID/messages/text" \
   -H "X-Api-Key: $WA_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
     "to": "6281234567890",
     "text": "Halo Budi! Berikut tautan undangan digital Anda: https://invoo.id/u/budi",
-    "externalRef": "rsvp-1001",
-    "typingDelayMs": 1200
-  }' | jq
+    "externalRef": "rsvp-1001"
+  }'
+
+# 2. Mode synchronous (tunggu sampai terkirim -> 201 Created, SENT)
+curl -i -s -X POST "$BASE_URL/api/v1/sessions/$SESSION_ID/messages/text" \
+  -H "X-Api-Key: $WA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "to": "6281234567890",
+    "text": "Halo Budi! Pesan ini ditunggu sampai terkirim.",
+    "externalRef": "rsvp-1001-sync",
+    "async": false,
+    "simulateTyping": true
+  }'
+
+# 3. Mode instan tanpa simulasi mengetik (OTP / notifikasi darurat)
+curl -i -s -X POST "$BASE_URL/api/v1/sessions/$SESSION_ID/messages/text" \
+  -H "X-Api-Key: $WA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "to": "6281234567890",
+    "text": "Kode verifikasi Anda: 482910",
+    "async": false,
+    "simulateTyping": false
+  }'
 ```
 
 ### B. Kirim Media via URL (`POST /messages/media`)
 
-Mendukung `type`: `image`, `document`, `video`, atau `audio` (`ptt: true` untuk voice note).
+Mendukung `type`: `image`, `document`, `video`, atau `audio` (`ptt: true` untuk voice note). Sama seperti `/messages/text`, endpoint ini default ke `async: true` (`202 Accepted`, `QUEUED`) dan `simulateTyping: true`. Tambahkan `"async": false` atau `"simulateTyping": false` bila diperlukan.
 
 ```bash
-# Gambar via URL
-curl -s -X POST "$BASE_URL/api/v1/sessions/$SESSION_ID/messages/media" \
+# Gambar via URL (default async -> 202 Accepted)
+curl -i -s -X POST "$BASE_URL/api/v1/sessions/$SESSION_ID/messages/media" \
   -H "X-Api-Key: $WA_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
@@ -278,10 +311,10 @@ curl -s -X POST "$BASE_URL/api/v1/sessions/$SESSION_ID/messages/media" \
     "mediaUrl": "https://example.com/undangan-cover.jpg",
     "caption": "Undangan Spesial untuk Anda",
     "externalRef": "rsvp-1002"
-  }' | jq
+  }'
 
-# Dokumen PDF via URL
-curl -s -X POST "$BASE_URL/api/v1/sessions/$SESSION_ID/messages/media" \
+# Dokumen PDF via URL (contoh synchronous & tanpa simulasi mengetik -> 201 Created)
+curl -i -s -X POST "$BASE_URL/api/v1/sessions/$SESSION_ID/messages/media" \
   -H "X-Api-Key: $WA_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
@@ -291,8 +324,10 @@ curl -s -X POST "$BASE_URL/api/v1/sessions/$SESSION_ID/messages/media" \
     "mimeType": "application/pdf",
     "fileName": "rundown-acara.pdf",
     "caption": "Terlampir rundown dan denah lokasi acara.",
-    "externalRef": "rsvp-1003"
-  }' | jq
+    "externalRef": "rsvp-1003",
+    "async": false,
+    "simulateTyping": false
+  }'
 ```
 
 ### C. Kirim Media via Base64 (`POST /messages/media`)
@@ -421,10 +456,10 @@ curl -s -X DELETE "$BASE_URL/api/v1/sessions/$SESSION_ID" \
 
 ## 7. Monitoring & Dashboard Telemetry
 
-Endpoint yang sama digunakan oleh Web Dashboard (`/dashboard`):
+Endpoint yang sama digunakan oleh Web Dashboard (`/dashboard` — tab **Ringkasan & Monitoring** dan kolom **RAM Sesi** pada **Manajemen Sesi**). Respons `overview` menyertakan objek `sessionMemory` (`processRssMb`, `serverBaselineMb`, `sessionsTotalMb`, `avgActiveSessionMb`, dan `items` per sesi).
 
 ```bash
-# Ringkasan sesi, metrik pesan, RAM proses Bun/host, CPU, dan riwayat RAM
+# Ringkasan sesi, metrik pesan, RAM proses Bun/host, CPU, riwayat RAM, & RAM live per sesi
 curl -s "$BASE_URL/api/v1/dashboard/overview" \
   -H "X-Api-Key: $WA_API_KEY" | jq
 
@@ -435,7 +470,13 @@ curl -s "$BASE_URL/api/v1/dashboard/traffic?range=24h" \
 # Trafik pesan 7 hari terakhir untuk 1 sesi tertentu
 curl -s "$BASE_URL/api/v1/dashboard/traffic?range=7d&sessionId=$SESSION_ID" \
   -H "X-Api-Key: $WA_API_KEY" | jq
+
+# Optimalkan RAM manual: bersihkan cache LRU & picu Garbage Collection
+curl -s -X POST "$BASE_URL/api/v1/dashboard/gc" \
+  -H "X-Api-Key: $WA_API_KEY" | jq
 ```
+
+> **Ultra-Compact Memory Mode & Hard Limit `500 MB`:** Dengan `bun --smol`, `WA_LOW_MEMORY_MODE=true` (zero-worker logger, `shouldSyncHistoryMessage: () => false`, abaikan status/newsletter, compact Signal/socket LRU caches berbasis PostgreSQL), dan `MAX_ENGINE_RAM_MB=500` (3-tier governor: **70%** soft trim, **85%** full cache flush + GC, **100%** hard cap admission guard / hibernasi sesi idle), `POST /api/v1/sessions` dan `POST /api/v1/sessions/:sessionId/restart` dapat mengembalikan **HTTP `503` (`ENGINE_MEMORY_LIMIT_REACHED`)** bila batas keras RAM tercapai. Pantau `maxEngineRamMb`, `engineBudgetPercent`, `engineHeadroomMb`, dan `lowMemoryMode` lewat `GET /api/v1/dashboard/overview`, atau klik **Optimalkan RAM (GC)** di `/dashboard`.
 
 ---
 

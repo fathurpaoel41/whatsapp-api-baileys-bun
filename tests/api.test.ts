@@ -39,6 +39,7 @@ mock.module('../src/db/client.ts', () => ({
 }));
 
 const { createApp } = await import('../src/app.ts');
+const { EngineMemoryLimitError } = await import('../src/whatsapp/session-manager.ts');
 
 // Minimal valid 1x1 PNG image base64
 const SAMPLE_PNG_BASE64 =
@@ -212,6 +213,7 @@ function createMockSessionManager(): ISessionManager {
       const entry = requireSession(sessionId);
       const toJid = toUserJid(input.to);
       const messageId = `MSG-${randomUUID().slice(0, 8)}`;
+      const isAsync = input.async !== false;
       entry.messages.push({
         id: messageId,
         direction: 'outbound',
@@ -223,7 +225,8 @@ function createMockSessionManager(): ISessionManager {
       return {
         messageId,
         toJid,
-        status: 'sent',
+        status: isAsync ? 'QUEUED' : 'SENT',
+        queued: isAsync,
         ...(input.externalRef ? { externalRef: input.externalRef } : {}),
       };
     },
@@ -235,6 +238,7 @@ function createMockSessionManager(): ISessionManager {
       const entry = requireSession(sessionId);
       const toJid = toUserJid(input.to);
       const messageId = `MEDIA-${randomUUID().slice(0, 8)}`;
+      const isAsync = input.async !== false;
       entry.messages.push({
         id: messageId,
         direction: 'outbound',
@@ -247,7 +251,8 @@ function createMockSessionManager(): ISessionManager {
         messageId,
         toJid,
         type: input.type,
-        status: 'sent',
+        status: isAsync ? 'QUEUED' : 'SENT',
+        queued: isAsync,
         ...(input.externalRef ? { externalRef: input.externalRef } : {}),
       };
     },
@@ -330,6 +335,11 @@ describe('WhatsApp HTTP API', () => {
 
   const jsonHeaders = () =>
     apiKeyHeaders({ 'Content-Type': 'application/json' });
+
+  test('GET /favicon.ico returns 204', async () => {
+    const res = await app.request('/favicon.ico');
+    expect(res.status).toBe(204);
+  });
 
   test('GET /health returns 200 JSON with success, runtime, and activeSessions', async () => {
     const res = await app.request('/health');
@@ -517,24 +527,47 @@ describe('WhatsApp HTTP API', () => {
     expect(body.data.pairingCode).toMatch(/^\d{8}$/);
   });
 
-  test('message endpoints: text (201), media (201 & 400 validation), bulk (202), list (200)', async () => {
-    const textRes = await app.request('/api/v1/sessions/user-1/messages/text', {
+  test('message endpoints: text (202 async & 201 sync), media (202 async, 201 sync & 400 validation), bulk (202), list (200)', async () => {
+    const textAsyncRes = await app.request('/api/v1/sessions/user-1/messages/text', {
       method: 'POST',
       headers: jsonHeaders(),
       body: JSON.stringify({
         to: '0812-3456-7890',
-        text: 'Hello from Bun test!',
+        text: 'Hello from Bun test (async)!',
         externalRef: 'inv-1001',
       }),
     });
-    expect(textRes.status).toBe(201);
-    const textBody = (await textRes.json()) as {
+    expect(textAsyncRes.status).toBe(202);
+    const textAsyncBody = (await textAsyncRes.json()) as {
       success: boolean;
       data: SendMessageResult;
     };
-    expect(textBody.success).toBe(true);
-    expect(textBody.data.toJid).toBe('6281234567890@s.whatsapp.net');
-    expect(textBody.data.externalRef).toBe('inv-1001');
+    expect(textAsyncBody.success).toBe(true);
+    expect(textAsyncBody.data.toJid).toBe('6281234567890@s.whatsapp.net');
+    expect(textAsyncBody.data.status).toBe('QUEUED');
+    expect(textAsyncBody.data.queued).toBe(true);
+    expect(textAsyncBody.data.externalRef).toBe('inv-1001');
+
+    const textSyncRes = await app.request('/api/v1/sessions/user-1/messages/text', {
+      method: 'POST',
+      headers: jsonHeaders(),
+      body: JSON.stringify({
+        to: '0812-3456-7890',
+        text: 'Hello from Bun test (sync)!',
+        externalRef: 'inv-1002',
+        async: false,
+      }),
+    });
+    expect(textSyncRes.status).toBe(201);
+    const textSyncBody = (await textSyncRes.json()) as {
+      success: boolean;
+      data: SendMessageResult;
+    };
+    expect(textSyncBody.success).toBe(true);
+    expect(textSyncBody.data.toJid).toBe('6281234567890@s.whatsapp.net');
+    expect(textSyncBody.data.status).toBe('SENT');
+    expect(textSyncBody.data.queued).toBe(false);
+    expect(textSyncBody.data.externalRef).toBe('inv-1002');
 
     const badMediaRes = await app.request('/api/v1/sessions/user-1/messages/media', {
       method: 'POST',
@@ -553,7 +586,7 @@ describe('WhatsApp HTTP API', () => {
     expect(badMediaBody.success).toBe(false);
     expect(badMediaBody.error.code).toBe('VALIDATION_ERROR');
 
-    const mediaRes = await app.request('/api/v1/sessions/user-1/messages/media', {
+    const mediaAsyncRes = await app.request('/api/v1/sessions/user-1/messages/media', {
       method: 'POST',
       headers: jsonHeaders(),
       body: JSON.stringify({
@@ -561,16 +594,40 @@ describe('WhatsApp HTTP API', () => {
         type: 'image',
         mediaBase64: SAMPLE_PNG_BASE64,
         mimeType: 'image/png',
-        caption: 'Invoice preview',
+        caption: 'Invoice preview (async)',
       }),
     });
-    expect(mediaRes.status).toBe(201);
-    const mediaBody = (await mediaRes.json()) as {
+    expect(mediaAsyncRes.status).toBe(202);
+    const mediaAsyncBody = (await mediaAsyncRes.json()) as {
       success: boolean;
       data: SendMediaResult;
     };
-    expect(mediaBody.success).toBe(true);
-    expect(mediaBody.data.type).toBe('image');
+    expect(mediaAsyncBody.success).toBe(true);
+    expect(mediaAsyncBody.data.type).toBe('image');
+    expect(mediaAsyncBody.data.status).toBe('QUEUED');
+    expect(mediaAsyncBody.data.queued).toBe(true);
+
+    const mediaSyncRes = await app.request('/api/v1/sessions/user-1/messages/media', {
+      method: 'POST',
+      headers: jsonHeaders(),
+      body: JSON.stringify({
+        to: '0812-3456-7890',
+        type: 'image',
+        mediaBase64: SAMPLE_PNG_BASE64,
+        mimeType: 'image/png',
+        caption: 'Invoice preview (sync)',
+        async: false,
+      }),
+    });
+    expect(mediaSyncRes.status).toBe(201);
+    const mediaSyncBody = (await mediaSyncRes.json()) as {
+      success: boolean;
+      data: SendMediaResult;
+    };
+    expect(mediaSyncBody.success).toBe(true);
+    expect(mediaSyncBody.data.type).toBe('image');
+    expect(mediaSyncBody.data.status).toBe('SENT');
+    expect(mediaSyncBody.data.queued).toBe(false);
 
     const bulkRes = await app.request('/api/v1/sessions/user-1/messages/bulk', {
       method: 'POST',
@@ -706,5 +763,30 @@ describe('WhatsApp HTTP API', () => {
       headers: apiKeyHeaders(),
     });
     expect(deletedLookup.status).toBe(404);
+  });
+
+  test('POST /api/v1/sessions returns 503 ENGINE_MEMORY_LIMIT_REACHED on EngineMemoryLimitError', async () => {
+    const limitedManager = createMockSessionManager();
+    limitedManager.createSession = async () => {
+      throw new EngineMemoryLimitError(495.2, 500);
+    };
+
+    const limitedApp = createApp({
+      sessionManager: limitedManager,
+      skipDbAuth: true,
+    });
+
+    const res = await limitedApp.request('/api/v1/sessions', {
+      method: 'POST',
+      headers: jsonHeaders(),
+      body: JSON.stringify({ sessionId: 'oom-session' }),
+    });
+    expect(res.status).toBe(503);
+    const body = (await res.json()) as {
+      success: boolean;
+      error: { code: string; message: string };
+    };
+    expect(body.success).toBe(false);
+    expect(body.error.code).toBe('ENGINE_MEMORY_LIMIT_REACHED');
   });
 });

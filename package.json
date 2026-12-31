@@ -5,8 +5,8 @@
   "type": "module",
   "description": "Multi-session WhatsApp HTTP & Webhook API built with Bun JS, Baileys v7, Hono, and PostgreSQL (Drizzle ORM).",
   "scripts": {
-    "dev": "bun run --watch src/index.ts",
-    "start": "bun run src/index.ts",
+    "dev": "bun --smol run --watch src/index.ts",
+    "start": "bun --smol run src/index.ts",
     "build": "bun build ./src/index.ts --outdir ./dist --target bun",
     "type-check": "tsc --noEmit",
     "db:generate": "bun x drizzle-kit generate",

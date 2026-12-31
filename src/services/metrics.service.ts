@@ -1,4 +1,5 @@
 import { cpus, freemem, loadavg, platform, totalmem } from 'node:os';
+import { env } from '../config/env.ts';
 
 export interface RamSample {
   timestamp: string;
@@ -18,6 +19,10 @@ export interface ProcessMemoryMetrics {
   externalMb: number;
   arrayBuffersMb: number;
   avgRssMbPerActiveSession: number | null;
+  maxEngineRamMb: number;
+  engineBudgetPercent: number;
+  engineHeadroomMb: number;
+  lowMemoryMode: boolean;
 }
 
 export interface HostMemoryMetrics {
@@ -43,7 +48,7 @@ export interface SystemMetricsSnapshot {
   ramHistory: RamSample[];
 }
 
-const MAX_SAMPLES = 60;
+const MAX_SAMPLES = 36;
 const SAMPLE_INTERVAL_MS = 5000;
 
 function round2(value: number): number {
@@ -110,6 +115,9 @@ export class MetricsCollector {
 
     const mem = process.memoryUsage();
     const rssMb = bytesToMb(mem.rss);
+    const maxEngineRamMb = env.MAX_ENGINE_RAM_MB;
+    const engineBudgetPercent = round2(Math.min(100, (rssMb / Math.max(1, maxEngineRamMb)) * 100));
+    const engineHeadroomMb = round2(Math.max(0, maxEngineRamMb - rssMb));
 
     const totalBytes = totalmem();
     const freeBytes = freemem();
@@ -128,6 +136,10 @@ export class MetricsCollector {
         externalMb: bytesToMb(mem.external),
         arrayBuffersMb: bytesToMb(mem.arrayBuffers),
         avgRssMbPerActiveSession: safeActive > 0 ? round2(rssMb / safeActive) : null,
+        maxEngineRamMb,
+        engineBudgetPercent,
+        engineHeadroomMb,
+        lowMemoryMode: env.WA_LOW_MEMORY_MODE,
       },
       hostMemory: {
         totalMb: bytesToMb(totalBytes),

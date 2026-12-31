@@ -8,9 +8,24 @@ import {
   type SignalDataTypeMap,
   type SignalKeyStore,
 } from 'baileys';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { getDb } from '../db/client.ts';
 import { waAuthKeys, waSessions } from '../db/schema.ts';
+import { createChildLogger } from '../utils/logger.ts';
+
+const authLogger = createChildLogger({ module: 'auth-db' });
+
+/**
+ * Splits an array into fixed-size chunks for batched database operations.
+ */
+export function chunkArray<T>(items: T[], chunkSize: number): T[][] {
+  if (chunkSize <= 0) throw new Error('chunkSize must be greater than 0');
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += chunkSize) {
+    chunks.push(items.slice(i, i + chunkSize));
+  }
+  return chunks;
+}
 
 /**
  * Serializes Baileys credentials, Signal keys, or protobuf messages using
@@ -138,11 +153,17 @@ export async function usePostgresAuthState(sessionId: string): Promise<{
         return;
       }
 
+      let totalDeleted = 0;
+      for (const ids of deletionsByType.values()) {
+        totalDeleted += ids.length;
+      }
+      const start = Date.now();
+
       await db.transaction(async (tx) => {
-        for (const entry of upserts) {
+        for (const chunk of chunkArray(upserts, 400)) {
           await tx
             .insert(waAuthKeys)
-            .values(entry)
+            .values(chunk)
             .onConflictDoUpdate({
               target: [
                 waAuthKeys.sessionId,
@@ -150,8 +171,8 @@ export async function usePostgresAuthState(sessionId: string): Promise<{
                 waAuthKeys.keyId,
               ],
               set: {
-                keyData: entry.keyData,
-                updatedAt: entry.updatedAt,
+                keyData: sql`excluded.key_data`,
+                updatedAt: sql`excluded.updated_at`,
               },
             });
         }
@@ -169,6 +190,28 @@ export async function usePostgresAuthState(sessionId: string): Promise<{
             );
         }
       });
+
+      if (upserts.length >= 10) {
+        authLogger.info(
+          {
+            sessionId,
+            upserted: upserts.length,
+            deleted: totalDeleted,
+            durationMs: Date.now() - start,
+          },
+          '[AUTH-DB] Batch Signal auth keys tersimpan ke PostgreSQL',
+        );
+      } else if (upserts.length > 0 || totalDeleted > 0) {
+        authLogger.debug(
+          {
+            sessionId,
+            upserted: upserts.length,
+            deleted: totalDeleted,
+            durationMs: Date.now() - start,
+          },
+          '[AUTH-DB] Update Signal auth keys',
+        );
+      }
     },
 
     async clear(): Promise<void> {

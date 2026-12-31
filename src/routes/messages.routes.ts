@@ -12,6 +12,8 @@ const sendTextSchema = z.object({
   externalRef: z.string().trim().max(128).optional(),
   typingDelayMs: z.coerce.number().int().min(0).max(30000).optional(),
   quotedMessageId: z.string().trim().min(1).max(255).optional(),
+  async: z.boolean().optional(),
+  simulateTyping: z.boolean().optional(),
 });
 
 const sendMediaSchema = z
@@ -25,6 +27,8 @@ const sendMediaSchema = z
     caption: z.string().max(4096).optional(),
     externalRef: z.string().trim().max(128).optional(),
     ptt: z.boolean().optional(),
+    async: z.boolean().optional(),
+    simulateTyping: z.boolean().optional(),
   })
   .refine((data) => Boolean(data.mediaUrl || data.mediaBase64), {
     message: 'Either mediaUrl or mediaBase64 is required',
@@ -134,7 +138,7 @@ export function createMessageRoutes(sessionManager: ISessionManager) {
 
     try {
       const result = await sessionManager.sendText(sessionId, parsed.data);
-      return ok(c, result, 201);
+      return ok(c, result, result.queued ? 202 : 201);
     } catch (err) {
       return handleMessageError(c, err);
     }
@@ -158,7 +162,7 @@ export function createMessageRoutes(sessionManager: ISessionManager) {
 
     try {
       const result = await sessionManager.sendMedia(sessionId, parsed.data);
-      return ok(c, result, 201);
+      return ok(c, result, result.queued ? 202 : 201);
     } catch (err) {
       return handleMessageError(c, err);
     }

@@ -216,6 +216,50 @@ export const openApiSpec: Record<string, unknown> = {
           note: { type: 'string' },
         },
       },
+      SessionMemoryMetrics: {
+        type: 'object',
+        description: 'Estimasi penggunaan memori (RAM) real-time per sesi WhatsApp.',
+        required: [
+          'isActiveSocket',
+          'ramMb',
+          'stateKb',
+          'cachedKeys',
+          'queuedMessages',
+          'percentOfProcessRss',
+        ],
+        properties: {
+          isActiveSocket: {
+            type: 'boolean',
+            example: true,
+            description: 'Menandakan apakah socket Baileys sesi sedang aktif di memori proses.',
+          },
+          ramMb: {
+            type: 'number',
+            example: 14.2,
+            description: 'Estimasi pemakaian RAM sesi ini dalam MB.',
+          },
+          stateKb: {
+            type: 'number',
+            example: 128.5,
+            description: 'Ukuran state & buffer in-memory sesi dalam KB.',
+          },
+          cachedKeys: {
+            type: 'integer',
+            example: 64,
+            description: 'Jumlah key auth/Signal yang sedang di-cache di memori sesi.',
+          },
+          queuedMessages: {
+            type: 'integer',
+            example: 0,
+            description: 'Jumlah pesan yang sedang mengantre di background queue sesi ini.',
+          },
+          percentOfProcessRss: {
+            type: 'number',
+            example: 15.8,
+            description: 'Persentase pemakaian RAM sesi terhadap total RSS proses Bun.',
+          },
+        },
+      },
       SessionSummary: {
         type: 'object',
         required: [
@@ -247,6 +291,7 @@ export const openApiSpec: Record<string, unknown> = {
           autoReconnect: { type: 'boolean' },
           metadata: { type: ['object', 'null'], additionalProperties: true },
           hasQr: { type: 'boolean' },
+          memory: { $ref: '#/components/schemas/SessionMemoryMetrics' },
           lastConnectedAt: { type: ['string', 'null'], format: 'date-time' },
           lastDisconnectedAt: { type: ['string', 'null'], format: 'date-time' },
           lastError: { type: ['string', 'null'] },
@@ -321,6 +366,18 @@ export const openApiSpec: Record<string, unknown> = {
           externalRef: { type: 'string', maxLength: 128 },
           typingDelayMs: { type: 'integer', minimum: 0, maximum: 30000 },
           quotedMessageId: { type: 'string' },
+          async: {
+            type: 'boolean',
+            default: true,
+            description:
+              'Jika `true` (default), pesan dimasukkan ke antrean background per-sesi dan langsung mengembalikan HTTP `202 Accepted` (`{ status: "QUEUED", queued: true }`). Jika `false`, menunggu sampai pesan benar-benar terkirim dan mengembalikan HTTP `201 Created` (`{ status: "SENT", queued: false }`).',
+          },
+          simulateTyping: {
+            type: 'boolean',
+            default: true,
+            description:
+              'Jika `true` (default), menjalankan simulasi mengetik manusia multi-burst (`available` → `composing` → jeda `paused` → `composing` → jeda `paused` → kirim). Set `false` untuk mengirim instan tanpa indikator mengetik.',
+          },
         },
       },
       SendMediaRequest: {
@@ -337,6 +394,18 @@ export const openApiSpec: Record<string, unknown> = {
           caption: { type: 'string', maxLength: 4096 },
           externalRef: { type: 'string', maxLength: 128 },
           ptt: { type: 'boolean', description: 'Send audio as voice note (push-to-talk).' },
+          async: {
+            type: 'boolean',
+            default: true,
+            description:
+              'Jika `true` (default), pesan dimasukkan ke antrean background per-sesi dan langsung mengembalikan HTTP `202 Accepted` (`{ status: "QUEUED", queued: true }`). Jika `false`, menunggu sampai pesan benar-benar terkirim dan mengembalikan HTTP `201 Created` (`{ status: "SENT", queued: false }`).',
+          },
+          simulateTyping: {
+            type: 'boolean',
+            default: true,
+            description:
+              'Jika `true` (default), menjalankan simulasi mengetik manusia multi-burst (`available` → `composing` → jeda `paused` → `composing` → jeda `paused` → kirim). Set `false` untuk mengirim instan tanpa indikator mengetik.',
+          },
         },
       },
       BulkMessageItem: {
@@ -376,7 +445,17 @@ export const openApiSpec: Record<string, unknown> = {
         properties: {
           messageId: { type: 'string' },
           toJid: { type: 'string' },
-          status: { type: 'string' },
+          status: {
+            type: 'string',
+            enum: ['QUEUED', 'SENT'],
+            example: 'QUEUED',
+            description: '`QUEUED` saat masuk antrean background (`async: true`, HTTP 202), atau `SENT` saat sudah terkirim (`async: false`, HTTP 201).',
+          },
+          queued: {
+            type: 'boolean',
+            example: true,
+            description: '`true` jika dikirim secara asynchronous di background, `false` jika dikirim secara synchronous.',
+          },
           externalRef: { type: 'string' },
         },
       },
@@ -423,6 +502,32 @@ export const openApiSpec: Record<string, unknown> = {
           exists: { type: 'boolean' },
         },
       },
+      CompactMemoryResult: {
+        type: 'object',
+        description: 'Hasil optimasi memori manual (pembersihan cache LRU & garbage collection).',
+        required: [
+          'beforeRssMb',
+          'afterRssMb',
+          'freedMb',
+          'flushedCaches',
+          'maxEngineRamMb',
+        ],
+        properties: {
+          beforeRssMb: { type: 'number', example: 214.5 },
+          afterRssMb: { type: 'number', example: 162.3 },
+          freedMb: { type: 'number', example: 52.2 },
+          flushedCaches: {
+            type: 'integer',
+            example: 4,
+            description: 'Jumlah cache in-memory sesi yang dibersihkan (tetap aman karena tersimpan di PostgreSQL).',
+          },
+          maxEngineRamMb: {
+            type: 'number',
+            example: 500,
+            description: 'Batas keras RAM engine (`MAX_ENGINE_RAM_MB`).',
+          },
+        },
+      },
       DashboardOverviewResponse: {
         type: 'object',
         required: ['sessions', 'messages', 'system', 'dbConnected', 'timestamp'],
@@ -458,12 +563,33 @@ export const openApiSpec: Record<string, unknown> = {
             properties: {
               processMemory: {
                 type: 'object',
-                description: 'Penggunaan memori proses Bun (RSS, Heap Total, Heap Used, External).',
+                description:
+                  'Penggunaan memori proses Bun (RSS, Heap Total, Heap Used, External) beserta indikator budget hard limit engine.',
                 properties: {
                   rssBytes: { type: 'integer', example: 94371840 },
                   heapTotalBytes: { type: 'integer', example: 31457280 },
                   heapUsedBytes: { type: 'integer', example: 20971520 },
                   externalBytes: { type: 'integer', example: 4194304 },
+                  maxEngineRamMb: {
+                    type: 'number',
+                    example: 500,
+                    description: 'Batas keras RAM engine dari `MAX_ENGINE_RAM_MB`.',
+                  },
+                  engineBudgetPercent: {
+                    type: 'number',
+                    example: 18.0,
+                    description: 'Persentase pemakaian RSS proses terhadap `MAX_ENGINE_RAM_MB`.',
+                  },
+                  engineHeadroomMb: {
+                    type: 'number',
+                    example: 410.0,
+                    description: 'Sisa ruang RAM yang tersedia sebelum menyentuh batas keras engine.',
+                  },
+                  lowMemoryMode: {
+                    type: 'boolean',
+                    example: true,
+                    description: 'Status aktif Ultra-Compact Memory Mode (`WA_LOW_MEMORY_MODE`).',
+                  },
                 },
                 additionalProperties: true,
               },
@@ -503,6 +629,34 @@ export const openApiSpec: Record<string, unknown> = {
                     hostUsedBytes: { type: 'integer' },
                   },
                   additionalProperties: true,
+                },
+              },
+            },
+            additionalProperties: true,
+          },
+          sessionMemory: {
+            type: 'object',
+            description: 'Ringkasan pemakaian RAM per sesi WhatsApp beserta baseline memori server.',
+            properties: {
+              processRssMb: { type: 'number', example: 92.4 },
+              serverBaselineMb: { type: 'number', example: 49.8 },
+              sessionsTotalMb: { type: 'number', example: 42.6 },
+              avgActiveSessionMb: { type: 'number', example: 14.2 },
+              items: {
+                type: 'array',
+                description: 'Rincian pemakaian RAM per sesi.',
+                items: {
+                  allOf: [
+                    {
+                      type: 'object',
+                      properties: {
+                        sessionId: { type: 'string', example: 'invoo_u_101' },
+                        label: { type: ['string', 'null'], example: 'Invoo User 101' },
+                        status: { $ref: '#/components/schemas/SessionStatus' },
+                      },
+                    },
+                    { $ref: '#/components/schemas/SessionMemoryMetrics' },
+                  ],
                 },
               },
             },
@@ -670,6 +824,33 @@ export const openApiSpec: Record<string, unknown> = {
             },
           },
           '400': errorResponse('Validation error'),
+          '401': errorResponse('Unauthorized'),
+        },
+      },
+    },
+    '/api/v1/dashboard/gc': {
+      post: {
+        tags: ['Dashboard & Monitoring'],
+        summary: 'Compact memory & trigger GC',
+        description:
+          'Membersihkan cache in-memory sesi (Signal & socket LRU yang sudah tersimpan aman di PostgreSQL) dan memicu Garbage Collection Bun untuk menurunkan pemakaian RAM.',
+        security: apiSecurity,
+        responses: {
+          '200': {
+            description: 'Memory compaction result',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['success', 'data'],
+                  properties: {
+                    success: { type: 'boolean', const: true },
+                    data: { $ref: '#/components/schemas/CompactMemoryResult' },
+                  },
+                },
+              },
+            },
+          },
           '401': errorResponse('Unauthorized'),
         },
       },
@@ -846,6 +1027,7 @@ export const openApiSpec: Record<string, unknown> = {
           '400': errorResponse('Validation error'),
           '401': errorResponse('Unauthorized'),
           '409': errorResponse('Session already exists'),
+          '503': errorResponse('ENGINE_MEMORY_LIMIT_REACHED — batas keras RAM engine (`MAX_ENGINE_RAM_MB`) tercapai'),
         },
       },
       get: {
@@ -1037,6 +1219,7 @@ export const openApiSpec: Record<string, unknown> = {
           '200': { description: 'Session restarted' },
           '401': errorResponse('Unauthorized'),
           '404': errorResponse('Session not found'),
+          '503': errorResponse('ENGINE_MEMORY_LIMIT_REACHED — batas keras RAM engine (`MAX_ENGINE_RAM_MB`) tercapai'),
         },
       },
     },
@@ -1105,6 +1288,8 @@ export const openApiSpec: Record<string, unknown> = {
       post: {
         tags: ['Messages'],
         summary: 'Send text message',
+        description:
+          'Secara default menggunakan **antrean background async** (`async: true`, HTTP `202 Accepted` dengan `{ status: "QUEUED", queued: true }`) dan **simulasi mengetik manusia multi-burst** (`simulateTyping: true`: `available` → `composing` → jeda `paused` → `composing` → jeda `paused` → kirim). Kirim `async: false` untuk menunggu sampai terkirim (HTTP `201 Created`, `{ status: "SENT", queued: false }`).',
         security: apiSecurity,
         parameters: [sessionIdParam],
         requestBody: {
@@ -1117,7 +1302,7 @@ export const openApiSpec: Record<string, unknown> = {
         },
         responses: {
           '201': {
-            description: 'Message sent',
+            description: 'Message sent synchronously (`async: false`)',
             content: {
               'application/json': {
                 schema: {
@@ -1125,6 +1310,40 @@ export const openApiSpec: Record<string, unknown> = {
                   properties: {
                     success: { type: 'boolean', const: true },
                     data: { $ref: '#/components/schemas/SendMessageResult' },
+                  },
+                },
+                example: {
+                  success: true,
+                  data: {
+                    messageId: '3EB0C1234567890ABCDEF',
+                    toJid: '6281234567890@s.whatsapp.net',
+                    status: 'SENT',
+                    queued: false,
+                    externalRef: 'rsvp-1001',
+                  },
+                },
+              },
+            },
+          },
+          '202': {
+            description: 'Message queued for background sending with human typing simulation (`async: true`, default)',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    success: { type: 'boolean', const: true },
+                    data: { $ref: '#/components/schemas/SendMessageResult' },
+                  },
+                },
+                example: {
+                  success: true,
+                  data: {
+                    messageId: '3EB0C1234567890ABCDEF',
+                    toJid: '6281234567890@s.whatsapp.net',
+                    status: 'QUEUED',
+                    queued: true,
+                    externalRef: 'rsvp-1001',
                   },
                 },
               },
@@ -1141,6 +1360,8 @@ export const openApiSpec: Record<string, unknown> = {
       post: {
         tags: ['Messages'],
         summary: 'Send media message (image, document, video, audio)',
+        description:
+          'Secara default menggunakan **antrean background async** (`async: true`, HTTP `202 Accepted` dengan `{ status: "QUEUED", queued: true }`) dan **simulasi mengetik manusia multi-burst** (`simulateTyping: true`: `available` → `composing` → jeda `paused` → `composing` → jeda `paused` → kirim). Kirim `async: false` untuk menunggu sampai terkirim (HTTP `201 Created`, `{ status: "SENT", queued: false }`).',
         security: apiSecurity,
         parameters: [sessionIdParam],
         requestBody: {
@@ -1153,7 +1374,7 @@ export const openApiSpec: Record<string, unknown> = {
         },
         responses: {
           '201': {
-            description: 'Media message sent',
+            description: 'Media message sent synchronously (`async: false`)',
             content: {
               'application/json': {
                 schema: {
@@ -1161,6 +1382,42 @@ export const openApiSpec: Record<string, unknown> = {
                   properties: {
                     success: { type: 'boolean', const: true },
                     data: { $ref: '#/components/schemas/SendMediaResult' },
+                  },
+                },
+                example: {
+                  success: true,
+                  data: {
+                    messageId: '3EB0C1234567890ABCDEF',
+                    toJid: '6281234567890@s.whatsapp.net',
+                    type: 'image',
+                    status: 'SENT',
+                    queued: false,
+                    externalRef: 'rsvp-1002',
+                  },
+                },
+              },
+            },
+          },
+          '202': {
+            description: 'Media message queued for background sending with human typing simulation (`async: true`, default)',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    success: { type: 'boolean', const: true },
+                    data: { $ref: '#/components/schemas/SendMediaResult' },
+                  },
+                },
+                example: {
+                  success: true,
+                  data: {
+                    messageId: '3EB0C1234567890ABCDEF',
+                    toJid: '6281234567890@s.whatsapp.net',
+                    type: 'image',
+                    status: 'QUEUED',
+                    queued: true,
+                    externalRef: 'rsvp-1002',
                   },
                 },
               },

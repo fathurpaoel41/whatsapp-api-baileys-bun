@@ -97,6 +97,9 @@ function handleSessionError(c: Context, err: unknown) {
   const message = err instanceof Error ? err.message : 'Unexpected error';
   const lower = message.toLowerCase();
 
+  if (errName === 'EngineMemoryLimitError' || (err as { statusCode?: number } | null)?.statusCode === 503) {
+    return fail(c, 'ENGINE_MEMORY_LIMIT_REACHED', message, 503);
+  }
   if (errName === 'SessionNotFoundError' || lower.includes('not found')) {
     return fail(c, 'SESSION_NOT_FOUND', message, 404);
   }

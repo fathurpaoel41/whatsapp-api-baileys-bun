@@ -26,13 +26,15 @@ const envSchema = z.object({
   DB_PASSWORD: z.string().default('postgres'),
   DB_NAME: z.string().default('whatsapp_api_db'),
   DB_SSL: booleanFromEnv.default(false),
-  DB_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
+  DB_POOL_MAX: z.coerce.number().int().min(1).max(100).default(4),
 
   GLOBAL_WEBHOOK_URL: z.string().optional().default(''),
   GLOBAL_WEBHOOK_SECRET: z.string().optional().default(''),
 
   WA_BROWSER_NAME: z.string().min(1).default('Invoo-WhatsApp-Gateway'),
   WA_AUTO_RESTORE_ON_BOOT: booleanFromEnv.default(true),
+  WA_LOW_MEMORY_MODE: booleanFromEnv.default(true),
+  MAX_ENGINE_RAM_MB: z.coerce.number().int().min(128).max(8192).default(500),
 });
 
 export type EnvConfig = z.infer<typeof envSchema>;

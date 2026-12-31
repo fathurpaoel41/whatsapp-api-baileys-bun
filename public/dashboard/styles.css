@@ -543,6 +543,11 @@ body {
   border: 1px solid transparent;
 }
 
+.chip-emerald {
+  background: var(--emerald-soft);
+  color: var(--emerald-bright);
+}
+
 .chip-blue {
   background: var(--sky-soft);
   color: var(--sky);
@@ -585,11 +590,38 @@ body {
   overflow: hidden;
 }
 
+.kpi-value-budget {
+  font-size: 22px;
+  align-items: center;
+  gap: 8px;
+}
+
+.compact-mode-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  font-family: var(--font-mono);
+  background: var(--emerald-soft);
+  border: 1px solid rgba(16, 185, 129, 0.28);
+  color: var(--emerald-bright);
+}
+
 .progress-fill {
   height: 100%;
   border-radius: 999px;
   background: linear-gradient(90deg, var(--emerald), var(--emerald-bright));
-  transition: width 0.3s ease;
+  transition: width 0.3s ease, background 0.2s ease;
+}
+
+.progress-fill.is-warning {
+  background: linear-gradient(90deg, #d97706, #f59e0b);
+}
+
+.progress-fill.is-danger {
+  background: linear-gradient(90deg, #e11d48, #f43f5e);
 }
 
 .progress-caption {
@@ -674,6 +706,203 @@ body {
 .dot-sky {
   background: var(--sky);
   margin-left: 6px;
+}
+
+/* Per-Session RAM Usage */
+.ram-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.ram-summary-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.ram-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-family: var(--font-mono);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.ram-pill-emerald {
+  background: var(--emerald-soft);
+  border-color: rgba(16, 185, 129, 0.3);
+  color: var(--emerald-bright);
+}
+
+.ram-pill-sky {
+  background: var(--sky-soft);
+  border-color: rgba(56, 189, 248, 0.3);
+  color: var(--sky);
+}
+
+.session-mem-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.session-mem-empty {
+  text-align: center;
+  padding: 24px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--border-strong);
+  background: rgba(15, 23, 42, 0.45);
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.session-mem-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  transition: border-color 0.15s ease;
+}
+
+.session-mem-row:hover {
+  border-color: var(--border-strong);
+}
+
+.session-mem-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.session-mem-identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.session-mem-id {
+  font-weight: 600;
+  color: var(--text);
+  word-break: break-all;
+}
+
+.session-mem-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.session-mem-value {
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.session-mem-value.is-inactive {
+  color: var(--text-muted);
+}
+
+.session-mem-bar-track {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: #1e293b;
+  overflow: hidden;
+}
+
+.session-mem-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: #10b981;
+  transition: width 0.3s ease, background-color 0.2s ease;
+}
+
+.session-mem-bar-fill.is-warning {
+  background: #f59e0b;
+}
+
+.session-mem-bar-fill.is-danger {
+  background: #f43f5e;
+}
+
+.session-mem-bar-fill.is-inactive {
+  background: #334155;
+}
+
+.session-mem-meta {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+}
+
+.cell-ram {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 130px;
+}
+
+.cell-ram-value {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.cell-ram-value.is-inactive {
+  color: var(--text-muted);
+}
+
+.mini-ram-track {
+  width: 100%;
+  max-width: 120px;
+  height: 5px;
+  border-radius: 999px;
+  background: #1e293b;
+  overflow: hidden;
+}
+
+.mini-ram-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: #10b981;
+  transition: width 0.3s ease, background-color 0.2s ease;
+}
+
+.mini-ram-fill.is-warning {
+  background: #f59e0b;
+}
+
+.mini-ram-fill.is-danger {
+  background: #f43f5e;
+}
+
+.mini-ram-fill.is-inactive {
+  background: #334155;
+}
+
+.cell-ram-meta {
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
 }
 
 /* Segmented Controls */
@@ -806,6 +1035,17 @@ body {
 .btn-ghost:hover:not(:disabled) {
   background: var(--surface-hover);
   color: var(--text);
+}
+
+.btn-emerald-outline {
+  background: var(--emerald-soft);
+  border-color: rgba(16, 185, 129, 0.4);
+  color: var(--emerald-bright);
+}
+
+.btn-emerald-outline:hover:not(:disabled) {
+  background: rgba(16, 185, 129, 0.22);
+  border-color: rgba(34, 197, 94, 0.55);
 }
 
 .btn-amber-outline {
@@ -1033,6 +1273,21 @@ body {
   background: currentColor;
 }
 
+.badge:has(.spinner-inline)::before {
+  display: none;
+}
+
+.spinner-inline {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  flex-shrink: 0;
+  animation: spin 0.75s linear infinite;
+}
+
 .badge-emerald {
   background: var(--emerald-soft);
   color: var(--emerald-bright);
@@ -1135,6 +1390,36 @@ body {
   accent-color: var(--emerald);
   width: 15px;
   height: 15px;
+}
+
+.checkbox-toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  cursor: pointer;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.checkbox-toggle-row:hover {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.05);
+  color: var(--text);
+}
+
+.checkbox-toggle-row input {
+  accent-color: var(--emerald);
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  margin: 0;
+  cursor: pointer;
 }
 
 .form-actions {

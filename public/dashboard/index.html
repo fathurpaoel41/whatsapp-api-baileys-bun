@@ -244,14 +244,18 @@
                   </svg>
                 </span>
               </div>
-              <div class="kpi-value" id="kpiBunRssValue">0 MB</div>
+              <div class="kpi-value kpi-value-budget">
+                <span id="kpiBunRssValue">0 / 500 MB</span>
+                <span class="chip chip-emerald" id="kpiBudgetPctChip">0%</span>
+              </div>
               <div class="progress-wrap">
                 <div class="progress-bar">
                   <div class="progress-fill" id="kpiHeapProgress" style="width: 0%"></div>
                 </div>
-                <div class="progress-caption" id="kpiHeapCaption">Heap 0 / 0 MB</div>
+                <div class="progress-caption" id="kpiHeapCaption">Sisa budget: 0 MB • Heap 0 MB</div>
               </div>
               <div class="kpi-meta-grid">
+                <span class="compact-mode-badge hidden" id="kpiLowMemoryBadge">Compact --smol • Maks 500 MB</span>
                 <span id="kpiBuffers">Buffers: 0 MB</span>
                 <span id="kpiAvgRss">~- MB / sesi aktif</span>
               </div>
@@ -357,6 +361,27 @@
               </div>
             </article>
           </div>
+
+          <!-- Per-Session RAM Usage Card -->
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Penggunaan RAM per Sesi WhatsApp</h2>
+                <p class="card-subtitle">Estimasi alokasi memori RSS, ukuran state &amp; cache Signal key tiap sesi aktif</p>
+              </div>
+              <div class="ram-header-actions">
+                <div class="ram-summary-pills">
+                  <span class="ram-pill ram-pill-emerald" id="ramTotalSessionsPill">Total RAM Sesi: 0 MB</span>
+                  <span class="ram-pill" id="ramBaselinePill">Base Server: 0 MB</span>
+                  <span class="ram-pill ram-pill-sky" id="ramProcessTotalPill">Total Proses: 0 MB</span>
+                </div>
+                <button type="button" class="btn btn-emerald-outline btn-sm" id="optimizeRamBtn">
+                  Optimalkan RAM (GC)
+                </button>
+              </div>
+            </div>
+            <div id="sessionMemoryList" class="session-mem-list"></div>
+          </article>
         </section>
 
         <!-- TAB 2: Manajemen Sesi -->
@@ -406,17 +431,39 @@
                     <th>Nomor WA / Nama</th>
                     <th>Status</th>
                     <th>Pesan (Kirim / Masuk / Gagal)</th>
+                    <th>RAM Sesi</th>
                     <th class="th-actions">Aksi</th>
                   </tr>
                 </thead>
                 <tbody id="sessionsTableBody">
                   <tr>
-                    <td colspan="6" class="table-empty">Memuat daftar sesi...</td>
+                    <td colspan="7" class="table-empty">Memuat daftar sesi...</td>
                   </tr>
                 </tbody>
               </table>
             </div>
           </div>
+
+          <!-- Per-Session RAM Usage Card -->
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Penggunaan RAM per Sesi WhatsApp</h2>
+                <p class="card-subtitle">Estimasi alokasi memori RSS, ukuran state &amp; cache Signal key tiap sesi aktif</p>
+              </div>
+              <div class="ram-header-actions">
+                <div class="ram-summary-pills">
+                  <span class="ram-pill ram-pill-emerald" id="ramTotalSessionsPill">Total RAM Sesi: 0 MB</span>
+                  <span class="ram-pill" id="ramBaselinePill">Base Server: 0 MB</span>
+                  <span class="ram-pill ram-pill-sky" id="ramProcessTotalPill">Total Proses: 0 MB</span>
+                </div>
+                <button type="button" class="btn btn-emerald-outline btn-sm" id="optimizeRamBtn">
+                  Optimalkan RAM (GC)
+                </button>
+              </div>
+            </div>
+            <div id="sessionMemoryList" class="session-mem-list"></div>
+          </article>
         </section>
 
         <!-- TAB 3: + Tambah Sesi Baru -->
@@ -620,6 +667,27 @@
               </div>
             </div>
           </div>
+
+          <!-- Per-Session RAM Usage Card -->
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Penggunaan RAM per Sesi WhatsApp</h2>
+                <p class="card-subtitle">Estimasi alokasi memori RSS, ukuran state &amp; cache Signal key tiap sesi aktif</p>
+              </div>
+              <div class="ram-header-actions">
+                <div class="ram-summary-pills">
+                  <span class="ram-pill ram-pill-emerald" id="ramTotalSessionsPill">Total RAM Sesi: 0 MB</span>
+                  <span class="ram-pill" id="ramBaselinePill">Base Server: 0 MB</span>
+                  <span class="ram-pill ram-pill-sky" id="ramProcessTotalPill">Total Proses: 0 MB</span>
+                </div>
+                <button type="button" class="btn btn-emerald-outline btn-sm" id="optimizeRamBtn">
+                  Optimalkan RAM (GC)
+                </button>
+              </div>
+            </div>
+            <div id="sessionMemoryList" class="session-mem-list"></div>
+          </article>
         </section>
 
         <!-- TAB 4: API Keys (+ Add API) -->
@@ -806,6 +874,27 @@
               </table>
             </div>
           </div>
+
+          <!-- Per-Session RAM Usage Card -->
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Penggunaan RAM per Sesi WhatsApp</h2>
+                <p class="card-subtitle">Estimasi alokasi memori RSS, ukuran state &amp; cache Signal key tiap sesi aktif</p>
+              </div>
+              <div class="ram-header-actions">
+                <div class="ram-summary-pills">
+                  <span class="ram-pill ram-pill-emerald" id="ramTotalSessionsPill">Total RAM Sesi: 0 MB</span>
+                  <span class="ram-pill" id="ramBaselinePill">Base Server: 0 MB</span>
+                  <span class="ram-pill ram-pill-sky" id="ramProcessTotalPill">Total Proses: 0 MB</span>
+                </div>
+                <button type="button" class="btn btn-emerald-outline btn-sm" id="optimizeRamBtn">
+                  Optimalkan RAM (GC)
+                </button>
+              </div>
+            </div>
+            <div id="sessionMemoryList" class="session-mem-list"></div>
+          </article>
         </section>
       </main>
     </div>
@@ -928,10 +1017,14 @@
               required
             ></textarea>
           </div>
+          <label class="checkbox-toggle-row" for="testMsgSimulateTyping">
+            <input type="checkbox" id="testMsgSimulateTyping" checked />
+            <span>Simulasi mengetik manusia (mengetik &rarr; jeda &rarr; kirim di background)</span>
+          </label>
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" id="cancelTestMsgBtn">Batal</button>
-          <button type="submit" class="btn btn-primary" id="sendTestMsgBtn">Kirim Pesan</button>
+          <button type="submit" class="btn btn-primary" id="sendTestMsgBtn">Kirim Pesan (Background)</button>
         </div>
       </form>
     </div>

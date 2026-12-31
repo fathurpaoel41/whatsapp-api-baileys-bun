@@ -106,8 +106,8 @@ export class WebhookDispatcher {
       rawBody,
     }).catch((err) => {
       webhookLogger.error(
-        { sessionId: session.sessionId, eventName, targetUrl, err },
-        'Unexpected error in webhook delivery pipeline',
+        { sessionId: session.sessionId, event: eventName, targetUrl, err },
+        '[WEBHOOK] Terjadi error tak terduga pada pipeline pengiriman webhook',
       );
     });
   }
@@ -140,8 +140,8 @@ export class WebhookDispatcher {
       deliveryId = inserted?.id ?? null;
     } catch (err) {
       webhookLogger.warn(
-        { sessionId: params.sessionId, eventName: params.eventName, err },
-        'Failed to insert initial webhook delivery record; proceeding with delivery',
+        { sessionId: params.sessionId, event: params.eventName, err },
+        '[WEBHOOK] Gagal mencatat log awal pengiriman webhook; tetap melanjutkan pengiriman',
       );
     }
 
@@ -183,6 +183,15 @@ export class WebhookDispatcher {
       }
 
       if (delivered) {
+        webhookLogger.info(
+          {
+            sessionId: params.sessionId,
+            event: params.eventName,
+            targetUrl: params.targetUrl,
+            status: responseStatus,
+          },
+          '[WEBHOOK] Webhook berhasil dikirim',
+        );
         await this.updateDeliveryRecord(deliveryId, {
           attempts: attempt,
           status: 'DELIVERED',
@@ -196,15 +205,15 @@ export class WebhookDispatcher {
 
       const isLastAttempt = attempt >= this.maxAttempts;
       if (isLastAttempt) {
-        webhookLogger.warn(
+        webhookLogger.error(
           {
             sessionId: params.sessionId,
-            eventName: params.eventName,
+            event: params.eventName,
             targetUrl: params.targetUrl,
             attempts: attempt,
-            responseStatus,
+            status: responseStatus,
           },
-          'Webhook delivery failed after max attempts',
+          '[WEBHOOK] Gagal mengirim webhook setelah percobaan maksimal',
         );
         await this.updateDeliveryRecord(deliveryId, {
           attempts: attempt,
@@ -222,16 +231,16 @@ export class WebhookDispatcher {
         1000;
       const nextRetryAt = new Date(Date.now() + delayMs);
 
-      webhookLogger.debug(
+      webhookLogger.warn(
         {
           sessionId: params.sessionId,
-          eventName: params.eventName,
+          event: params.eventName,
           targetUrl: params.targetUrl,
           attempt,
-          responseStatus,
+          status: responseStatus,
           delayMs,
         },
-        'Webhook delivery attempt failed; scheduling retry',
+        '[WEBHOOK] Pengiriman webhook gagal; menjadwalkan retry',
       );
 
       await this.updateDeliveryRecord(deliveryId, {
@@ -268,7 +277,7 @@ export class WebhookDispatcher {
     } catch (err) {
       webhookLogger.warn(
         { deliveryId, status: values.status, err },
-        'Failed to update webhook delivery audit record',
+        '[WEBHOOK] Gagal memperbarui status audit pengiriman webhook',
       );
     }
   }

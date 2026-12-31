@@ -56,16 +56,23 @@ curl -s -X POST "$BASE_URL/api/v1/sessions" \
 curl -s "$BASE_URL/api/v1/sessions/invoo_u_101/qr?format=json" \
   -H "X-Api-Key: $WA_API_KEY" | jq
 
-# 3. Kirim pesan teks uji coba
-curl -s -X POST "$BASE_URL/api/v1/sessions/invoo_u_101/messages/text" \
+# 3. Kirim pesan teks uji coba (default async background queue -> 202 Accepted, QUEUED + simulasi mengetik manusia)
+curl -i -s -X POST "$BASE_URL/api/v1/sessions/invoo_u_101/messages/text" \
   -H "X-Api-Key: $WA_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
     "to": "6281234567890",
     "text": "Halo! Ini uji coba integrasi Invoo.",
     "externalRef": "rsvp-1001"
-  }' | jq
+  }'
+# Catatan: tambahkan "async": false untuk menunggu sampai terkirim (201 Created, SENT),
+# dan/atau "simulateTyping": false untuk mengirim instan tanpa simulasi mengetik.
 ```
+
+> **Perilaku Default Pengiriman Pesan (`POST /messages/text` & `POST /messages/media`):**
+> - Secara default **`async: true`** — pesan masuk ke antrean background per-sesi dan langsung mengembalikan **HTTP `202 Accepted`** dengan `{ status: "QUEUED", queued: true }`, sehingga backend Invoo tidak tertahan saat mengirim pesan. Status pengiriman akhir (`SENT`, `DELIVERY_ACK`, `READ`, `FAILED`) dikirim otomatis lewat webhook.
+> - Secara default **`simulateTyping: true`** — gateway menjalankan **simulasi mengetik manusia multi-burst** (`available` → `composing` → jeda `paused` → `composing` → jeda `paused` → kirim).
+> - Kirim **`"async": false`** jika Anda membutuhkan respons synchronous (**HTTP `201 Created`**, `{ status: "SENT", queued: false }`), dan kirim **`"simulateTyping": false`** jika butuh pengiriman instan (mis. OTP atau tes cepat).
 
 > Referensi perintah `curl` lengkap untuk seluruh endpoint tersedia di [API_CURL_REFERENCE.md](./API_CURL_REFERENCE.md), dan uji coba interaktif langsung tersedia di **Swagger UI** (`/docs`, alias `/swagger`).
 

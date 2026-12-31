@@ -18,6 +18,28 @@ export interface CreateAppDeps {
   skipDbAuth?: boolean;
 }
 
+function isQuietPollingRequest(method: string, path: string, status: number): boolean {
+  if (method !== 'GET' || status >= 400) return false;
+  if (
+    path === '/health' ||
+    path === '/favicon.ico' ||
+    path === '/dashboard' ||
+    path.startsWith('/dashboard/') ||
+    path === '/api/v1/dashboard/overview' ||
+    path === '/api/v1/dashboard/traffic' ||
+    path === '/api/v1/sessions'
+  ) {
+    return true;
+  }
+  if (/^\/api\/v1\/sessions\/[^/]+$/.test(path)) {
+    return true;
+  }
+  if (/^\/api\/v1\/sessions\/[^/]+\/qr$/.test(path)) {
+    return true;
+  }
+  return false;
+}
+
 export function createApp(deps?: CreateAppDeps) {
   const manager = deps?.sessionManager ?? defaultSessionManager;
   const app = new Hono<{ Variables: AuthVariables }>();
@@ -28,18 +50,20 @@ export function createApp(deps?: CreateAppDeps) {
     const start = Date.now();
     await next();
     const durationMs = Date.now() - start;
-    logger.info(
-      {
-        method: c.req.method,
-        path: c.req.path,
-        status: c.res.status,
-        durationMs,
-      },
-      'HTTP request',
-    );
+    const method = c.req.method;
+    const path = c.req.path;
+    const status = c.res.status;
+    const message = `[HTTP] ${method} ${path} -> ${status} (${durationMs}ms)`;
+
+    if (isQuietPollingRequest(method, path, status)) {
+      logger.debug({ method, path, status, durationMs }, message);
+    } else {
+      logger.info({ method, path, status, durationMs }, message);
+    }
   });
 
   app.get('/', (c) => c.redirect('/dashboard'));
+  app.get('/favicon.ico', (c) => c.body(null, 204));
   app.route('/dashboard', createDashboardUiRoutes());
   app.route('/health', createHealthRoutes(manager));
   app.get('/openapi.json', (c) => c.json(openApiSpec));

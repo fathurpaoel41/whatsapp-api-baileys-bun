@@ -48,13 +48,17 @@
       sessionId: null,
       timer: null,
       lastPairingCode: '',
+      hadChallenge: false,
     },
     liveConnect: {
       sessionId: null,
       authMethod: 'qr',
       timer: null,
       lastPairingCode: '',
+      hadChallenge: false,
     },
+    watchingConnecting: new Set(),
+    watchingTimer: null,
     testMsgSessionId: null,
     apiKeys: [],
     apiKeysForbidden: false,
@@ -328,6 +332,80 @@
     }
   }
 
+  function getRamBarClass(percent, isActive) {
+    if (!isActive) return 'is-inactive';
+    if (percent > 45) return 'is-danger';
+    if (percent > 25) return 'is-warning';
+    return '';
+  }
+
+  function renderSessionMemoryCard(sessionMemory) {
+    const totalPill = el('ramTotalSessionsPill');
+    const baselinePill = el('ramBaselinePill');
+    const processPill = el('ramProcessTotalPill');
+    const listEl = el('sessionMemoryList');
+    if (!listEl) return;
+
+    const mem = sessionMemory || {};
+    const sessionsTotalMb = safeNumber(mem.sessionsTotalMb);
+    const serverBaselineMb = safeNumber(mem.serverBaselineMb);
+    const processRssMb = safeNumber(mem.processRssMb);
+    const items = Array.isArray(mem.items) ? mem.items : [];
+
+    if (totalPill) {
+      totalPill.textContent = `Total RAM Sesi: ${sessionsTotalMb.toFixed(2)} MB`;
+    }
+    if (baselinePill) {
+      baselinePill.textContent = `Base Server: ${serverBaselineMb.toFixed(2)} MB`;
+    }
+    if (processPill) {
+      processPill.textContent = `Total Proses: ${processRssMb.toFixed(2)} MB`;
+    }
+
+    if (items.length === 0) {
+      listEl.innerHTML = '<div class="session-mem-empty">Belum ada sesi WhatsApp.</div>';
+      return;
+    }
+
+    listEl.innerHTML = items
+      .map((item) => {
+        const isActive = Boolean(item.isActiveSocket);
+        const ramMb = safeNumber(item.ramMb);
+        const stateKb = safeNumber(item.stateKb);
+        const cachedKeys = safeNumber(item.cachedKeys);
+        const queuedMessages = safeNumber(item.queuedMessages);
+        const pct = Math.max(0, safeNumber(item.percentOfProcessRss));
+        const barWidth = Math.min(100, Math.max(isActive ? 2 : 0, pct));
+        const barClass = getRamBarClass(pct, isActive);
+        const status = String(item.status || 'DISCONNECTED');
+        const labelHtml = item.label
+          ? `<span class="session-mem-label">(${escapeHtml(item.label)})</span>`
+          : '';
+        const ramText = isActive ? `${ramMb.toFixed(2)} MB` : '0 MB';
+        const metaText = isActive
+          ? `${formatNumber(cachedKeys)} Signal keys • State ${stateKb.toFixed(1)} KB • Antrean ${formatNumber(queuedMessages)} • ${pct.toFixed(1)}% RSS`
+          : '0 MB • Socket nonaktif';
+
+        return `
+          <div class="session-mem-row">
+            <div class="session-mem-row-head">
+              <div class="session-mem-identity">
+                <span class="session-mem-id mono">${escapeHtml(item.sessionId || '—')}</span>
+                ${labelHtml}
+                <span class="${escapeHtml(badgeClassForStatus(status))}">${escapeHtml(status)}</span>
+              </div>
+              <div class="session-mem-value${isActive ? '' : ' is-inactive'}">${escapeHtml(ramText)}</div>
+            </div>
+            <div class="session-mem-bar-track">
+              <div class="session-mem-bar-fill ${escapeHtml(barClass)}" style="width: ${barWidth.toFixed(2)}%"></div>
+            </div>
+            <div class="session-mem-meta">${escapeHtml(metaText)}</div>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
   // ---------- Render Overview KPIs ----------
 
   function renderOverview(data) {
@@ -367,17 +445,53 @@
     el('kpiMsgFailed').textContent = `Gagal: ${formatNumber(messages.failedTotal)}`;
     el('kpiMsgInbound').textContent = `Masuk: ${formatNumber(messages.inboundTotal)}`;
 
-    // KPI 3: RAM Proses (Bun)
+    // KPI 3: RAM Proses (Bun) & Engine RAM Budget Gauge
     const rssMb = safeNumber(procMem.rssMb);
     const heapUsedMb = safeNumber(procMem.heapUsedMb);
-    const heapTotalMb = safeNumber(procMem.heapTotalMb);
     const arrayBuffersMb = safeNumber(procMem.arrayBuffersMb);
     const avgRss = procMem.avgRssMbPerActiveSession;
-    const heapPct = heapTotalMb > 0 ? Math.min(100, Math.round((heapUsedMb / heapTotalMb) * 100)) : 0;
+    const maxEngineRamMb = Math.max(1, safeNumber(procMem.maxEngineRamMb, 500));
+    const engineBudgetPercent =
+      procMem.engineBudgetPercent !== undefined && procMem.engineBudgetPercent !== null
+        ? Math.min(100, Math.max(0, safeNumber(procMem.engineBudgetPercent)))
+        : Math.min(100, Math.max(0, (rssMb / maxEngineRamMb) * 100));
+    const engineHeadroomMb =
+      procMem.engineHeadroomMb !== undefined && procMem.engineHeadroomMb !== null
+        ? Math.max(0, safeNumber(procMem.engineHeadroomMb))
+        : Math.max(0, maxEngineRamMb - rssMb);
+    const lowMemoryMode = Boolean(procMem.lowMemoryMode);
 
-    el('kpiBunRssValue').textContent = `${rssMb.toFixed(1)} MB`;
-    el('kpiHeapProgress').style.width = `${heapPct}%`;
-    el('kpiHeapCaption').textContent = `Heap ${heapUsedMb.toFixed(1)} / ${heapTotalMb.toFixed(1)} MB`;
+    el('kpiBunRssValue').textContent = `${rssMb.toFixed(1)} / ${maxEngineRamMb} MB`;
+
+    const budgetChip = el('kpiBudgetPctChip');
+    if (budgetChip) {
+      budgetChip.textContent = `${engineBudgetPercent.toFixed(1)}%`;
+      budgetChip.className =
+        engineBudgetPercent > 85
+          ? 'chip chip-rose'
+          : engineBudgetPercent >= 70
+            ? 'chip chip-amber'
+            : 'chip chip-emerald';
+    }
+
+    const budgetProgress = el('kpiHeapProgress');
+    budgetProgress.style.width = `${engineBudgetPercent.toFixed(2)}%`;
+    budgetProgress.classList.remove('is-warning', 'is-danger');
+    if (engineBudgetPercent > 85) {
+      budgetProgress.classList.add('is-danger');
+    } else if (engineBudgetPercent >= 70) {
+      budgetProgress.classList.add('is-warning');
+    }
+
+    el('kpiHeapCaption').textContent =
+      `Sisa budget: ${engineHeadroomMb.toFixed(1)} MB • Heap ${heapUsedMb.toFixed(1)} MB`;
+
+    const lowMemBadge = el('kpiLowMemoryBadge');
+    if (lowMemBadge) {
+      lowMemBadge.textContent = `Compact --smol • Maks ${maxEngineRamMb} MB`;
+      lowMemBadge.classList.toggle('hidden', !lowMemoryMode);
+    }
+
     el('kpiBuffers').textContent = `Buffers: ${arrayBuffersMb.toFixed(1)} MB`;
     el('kpiAvgRss').textContent =
       avgRss !== null && avgRss !== undefined && Number.isFinite(Number(avgRss))
@@ -401,6 +515,9 @@
 
     // Chart 2: RAM Real-Time
     renderRamChart(Array.isArray(system.ramHistory) ? system.ramHistory : []);
+
+    // Per-Session RAM Usage Card
+    renderSessionMemoryCard(data.sessionMemory);
   }
 
   // ---------- Chart Helpers ----------
@@ -466,7 +583,13 @@
     } else {
       datasets = multiSeries.map((s, idx) => {
         const color = SERIES_PALETTE[idx % SERIES_PALETTE.length];
-        const rawArr = Array.isArray(s.data) ? s.data : Array.isArray(s.counts) ? s.counts : [];
+        const rawArr = Array.isArray(s.values)
+          ? s.values
+          : Array.isArray(s.data)
+            ? s.data
+            : Array.isArray(s.counts)
+              ? s.counts
+              : [];
         const values = labels.map((_, i) => {
           const v = safeNumber(rawArr[i]);
           totalVolume += v;
@@ -776,7 +899,7 @@
     if (filtered.length === 0) {
       tbody.innerHTML = `
         <tr>
-          <td colspan="6" class="table-empty">
+          <td colspan="7" class="table-empty">
             ${state.sessions.length === 0 ? 'Belum ada sesi WhatsApp. Klik "+ Tambah Sesi Baru" untuk memulai.' : 'Tidak ada sesi yang cocok dengan filter pencarian.'}
           </td>
         </tr>
@@ -792,6 +915,29 @@
         const failCount = formatNumber(counts.failed);
         const idAttr = escapeHtml(s.sessionId);
         const status = String(s.status || 'DISCONNECTED');
+        const mem = s.memory || {};
+        const memActive = Boolean(mem.isActiveSocket);
+        const memRamMb = safeNumber(mem.ramMb);
+        const memKeys = safeNumber(mem.cachedKeys);
+        const memPct = Math.max(0, safeNumber(mem.percentOfProcessRss));
+        const memBarWidth = Math.min(100, Math.max(memActive ? 2 : 0, memPct));
+        const memBarClass = getRamBarClass(memPct, memActive);
+        const ramCellHtml = memActive
+          ? `
+            <div class="cell-ram">
+              <div class="cell-ram-value">${escapeHtml(memRamMb.toFixed(2))} MB</div>
+              <div class="mini-ram-track">
+                <div class="mini-ram-fill ${escapeHtml(memBarClass)}" style="width: ${memBarWidth.toFixed(2)}%"></div>
+              </div>
+              <div class="cell-ram-meta">${escapeHtml(`${formatNumber(memKeys)} keys • ${memPct.toFixed(1)}%`)}</div>
+            </div>
+          `
+          : `
+            <div class="cell-ram">
+              <div class="cell-ram-value is-inactive">0 MB</div>
+              <div class="cell-ram-meta">Idle</div>
+            </div>
+          `;
 
         return `
           <tr>
@@ -805,7 +951,11 @@
               <div class="cell-sub">${escapeHtml(s.pushName || '—')}</div>
             </td>
             <td>
-              <span class="${escapeHtml(badgeClassForStatus(status))}">${escapeHtml(status)}</span>
+              ${
+                status === 'CONNECTING'
+                  ? '<span class="badge badge-amber"><span class="spinner-inline"></span> CONNECTING • Mohon tunggu...</span>'
+                  : `<span class="${escapeHtml(badgeClassForStatus(status))}">${escapeHtml(status)}</span>`
+              }
             </td>
             <td>
               <span class="msg-counts" title="Terkirim / Masuk / Gagal">
@@ -816,6 +966,7 @@
                 <span class="cnt-fail">${escapeHtml(failCount)}</span>
               </span>
             </td>
+            <td>${ramCellHtml}</td>
             <td>
               <div class="actions-group">
                 <button type="button" class="btn btn-secondary btn-xs" data-action="qr" data-session="${idAttr}">QR / Pairing</button>
@@ -979,6 +1130,64 @@
     }
   }
 
+  // ---------- Connecting Watcher ----------
+
+  function stopConnectingWatcher() {
+    if (state.watchingTimer) {
+      window.clearInterval(state.watchingTimer);
+      state.watchingTimer = null;
+    }
+  }
+
+  function startConnectingWatcher() {
+    if (state.watchingTimer || state.watchingConnecting.size === 0) return;
+
+    const tick = async () => {
+      if (!state.apiKey || state.watchingConnecting.size === 0) {
+        stopConnectingWatcher();
+        return;
+      }
+
+      try {
+        const data = await apiRequest('/api/v1/sessions', {}, { skipAuthModal: true });
+        const items = Array.isArray(data?.items) ? data.items : [];
+        let changed = false;
+
+        Array.from(state.watchingConnecting).forEach((sessionId) => {
+          const s = items.find((item) => item.sessionId === sessionId);
+          if (!s) {
+            state.watchingConnecting.delete(sessionId);
+            return;
+          }
+          if (s.status === 'CONNECTED') {
+            state.watchingConnecting.delete(sessionId);
+            changed = true;
+            showToast(
+              `WhatsApp "${sessionId}" (${s.phoneNumber || 'Terhubung'}) sudah aktif & siap digunakan!`,
+              'success',
+            );
+          } else if (s.status === 'LOGGED_OUT') {
+            state.watchingConnecting.delete(sessionId);
+            changed = true;
+            showToast(`Sesi "${sessionId}" logout / gagal terhubung.`, 'error');
+          }
+        });
+
+        if (changed) {
+          void refreshAll(false);
+        }
+      } catch {
+        // ignore transient polling error
+      }
+
+      if (state.watchingConnecting.size === 0) {
+        stopConnectingWatcher();
+      }
+    };
+
+    state.watchingTimer = window.setInterval(() => void tick(), QR_POLL_MS);
+  }
+
   // ---------- QR / Pairing Modal ----------
 
   function stopQrModalPoll() {
@@ -992,6 +1201,7 @@
     stopQrModalPoll();
     state.qrModal.sessionId = sessionId;
     state.qrModal.lastPairingCode = '';
+    state.qrModal.hadChallenge = false;
 
     el('qrModalSessionId').textContent = sessionId;
     el('qrModalStatusBadge').className = 'badge badge-slate';
@@ -1043,8 +1253,21 @@
         return;
       }
 
+      if (status === 'CONNECTING' && state.qrModal.hadChallenge) {
+        closeQrModal();
+        state.watchingConnecting.add(sessionId);
+        startConnectingWatcher();
+        showToast(
+          `Sesi "${sessionId}" sedang menghubungkan (Connecting, mohon tunggu...)`,
+          'info',
+        );
+        void refreshAll(false);
+        return;
+      }
+
       const safeSrc = sanitizeQrDataUrl(data?.qrDataUrl);
       if (safeSrc) {
+        state.qrModal.hadChallenge = true;
         img.src = safeSrc;
         img.classList.remove('hidden');
         placeholder.classList.add('hidden');
@@ -1063,11 +1286,86 @@
 
   // ---------- Test Message Modal ----------
 
+  function normalizePhoneDigits(raw) {
+    const digits = String(raw ?? '')
+      .replace(/@.*/, '')
+      .replace(/\D/g, '');
+    if (digits.startsWith('0') && digits.length >= 8) {
+      return `62${digits.slice(1)}`;
+    }
+    return digits;
+  }
+
+  function watchQueuedMessage(sessionId, messageId, to) {
+    const sentAt = Date.now();
+    const targetNorm = normalizePhoneDigits(to);
+    const doneStatuses = new Set(['SENT', 'SERVER_ACK', 'DELIVERY_ACK', 'READ', 'PLAYED']);
+    let attempts = 0;
+    let inFlight = false;
+
+    const timer = window.setInterval(async () => {
+      if (inFlight || !state.apiKey) return;
+      attempts += 1;
+      inFlight = true;
+
+      try {
+        const res = await apiRequest(
+          `/api/v1/sessions/${encodeURIComponent(sessionId)}/messages?limit=15&direction=outbound`,
+          {},
+          { skipAuthModal: true },
+        );
+        const items = Array.isArray(res?.items) ? res.items : [];
+
+        let matched = messageId ? items.find((item) => item?.waMessageId === messageId) : null;
+        if (!matched && targetNorm) {
+          matched = items.find((item) => {
+            const st = String(item?.status || '');
+            if (st === 'QUEUED' || st === 'SENDING') return false;
+            const createdMs = item?.createdAt ? new Date(item.createdAt).getTime() : 0;
+            if (!Number.isFinite(createdMs) || createdMs < sentAt - 2000) return false;
+            const itemNorm = normalizePhoneDigits(item?.toJid || item?.to || '');
+            return (
+              itemNorm === targetNorm ||
+              (itemNorm.length >= 8 &&
+                (itemNorm.endsWith(targetNorm) || targetNorm.endsWith(itemNorm)))
+            );
+          });
+        }
+
+        if (matched) {
+          const st = String(matched.status || '');
+          if (doneStatuses.has(st)) {
+            window.clearInterval(timer);
+            showToast(`Pesan ke ${to} selesai dikirim!`, 'success');
+            void refreshAll(false);
+            return;
+          }
+          if (st === 'FAILED') {
+            window.clearInterval(timer);
+            showToast(`Gagal mengirim pesan ke ${to}: ${matched.errorMessage || 'Error'}`, 'error');
+            void refreshAll(false);
+            return;
+          }
+        }
+      } catch {
+        // ignore transient polling error
+      } finally {
+        inFlight = false;
+      }
+
+      if (attempts >= 12) {
+        window.clearInterval(timer);
+      }
+    }, 2000);
+  }
+
   function openTestMsgModal(sessionId) {
     state.testMsgSessionId = sessionId;
     el('testMsgSessionId').textContent = sessionId;
     el('testMsgTo').value = '';
     el('testMsgText').value = '';
+    const typingCheckbox = el('testMsgSimulateTyping');
+    if (typingCheckbox) typingCheckbox.checked = true;
     el('testMsgModal').classList.remove('hidden');
     window.setTimeout(() => el('testMsgTo').focus(), 40);
   }
@@ -1090,6 +1388,7 @@
     stopLiveConnectPoll();
     state.liveConnect.sessionId = null;
     state.liveConnect.lastPairingCode = '';
+    state.liveConnect.hadChallenge = false;
 
     el('createSessionForm').reset();
     el('newAutoReconnect').checked = true;
@@ -1119,6 +1418,7 @@
   function showLiveConnectActive(sessionId, authMethod) {
     state.liveConnect.sessionId = sessionId;
     state.liveConnect.authMethod = authMethod;
+    state.liveConnect.hadChallenge = false;
 
     el('connectIdleState').classList.add('hidden');
     el('connectSuccessState').classList.add('hidden');
@@ -1201,9 +1501,24 @@
         return;
       }
 
+      if (status === 'CONNECTING' && state.liveConnect.hadChallenge) {
+        stopLiveConnectPoll();
+        state.watchingConnecting.add(sessionId);
+        startConnectingWatcher();
+        showToast(
+          `QR terdeteksi! Sesi "${sessionId}" sedang menghubungkan (Connecting, mohon tunggu...)`,
+          'info',
+        );
+        resetAddSessionView();
+        switchTab('sessions');
+        void refreshAll(false);
+        return;
+      }
+
       if (state.liveConnect.authMethod === 'qr') {
         const safeSrc = sanitizeQrDataUrl(qrData?.qrDataUrl);
         if (safeSrc) {
+          state.liveConnect.hadChallenge = true;
           el('liveQrImage').src = safeSrc;
           el('liveQrImage').classList.remove('hidden');
           el('liveQrPlaceholder').classList.add('hidden');
@@ -1599,6 +1914,7 @@
         });
         const code = String(res?.pairingCode || '');
         state.qrModal.lastPairingCode = code;
+        state.qrModal.hadChallenge = true;
         el('qrModalPairingCode').textContent = formatPairingCode(code);
         el('qrModalPairingResult').classList.remove('hidden');
         showToast('Kode pairing 8 digit berhasil dibuat.', 'success');
@@ -1623,17 +1939,23 @@
       const sessionId = state.testMsgSessionId;
       const to = el('testMsgTo').value.trim();
       const text = el('testMsgText').value;
+      const simulateTyping = Boolean(el('testMsgSimulateTyping')?.checked ?? true);
       const btn = el('sendTestMsgBtn');
       if (!sessionId || !to || !text) return;
 
       btn.disabled = true;
       try {
-        await apiRequest(`/api/v1/sessions/${encodeURIComponent(sessionId)}/messages/text`, {
+        const res = await apiRequest(`/api/v1/sessions/${encodeURIComponent(sessionId)}/messages/text`, {
           method: 'POST',
-          body: JSON.stringify({ to, text }),
+          body: JSON.stringify({ to, text, async: true, simulateTyping }),
         });
-        showToast(`Pesan uji coba berhasil dikirim ke ${to}.`, 'success');
         closeTestMsgModal();
+        if (res?.queued || res?.status === 'QUEUED') {
+          showToast(`Sedang mengirimkan pesan ke ${to} di background...`, 'info');
+          watchQueuedMessage(sessionId, res.messageId, to);
+        } else {
+          showToast(`Pesan ke ${to} berhasil dikirim.`, 'success');
+        }
         void refreshAll(false);
       } catch (err) {
         if (err.status !== 401) {
@@ -1744,6 +2066,7 @@
             );
             const code = String(pairRes?.pairingCode || '');
             state.liveConnect.lastPairingCode = code;
+            state.liveConnect.hadChallenge = true;
             el('livePairingCode').textContent = formatPairingCode(code);
             el('liveConnectHint').textContent =
               'Masukkan kode 8 digit ini di WhatsApp Anda untuk menyelesaikan penautan.';
@@ -1767,6 +2090,38 @@
     });
 
     // API Keys tab
+    const optimizeRamBtn = el('optimizeRamBtn');
+    if (optimizeRamBtn) {
+      optimizeRamBtn.addEventListener('click', async () => {
+        if (optimizeRamBtn.disabled) return;
+        const originalText = optimizeRamBtn.textContent;
+        optimizeRamBtn.disabled = true;
+        optimizeRamBtn.textContent = 'Mengoptimalkan...';
+
+        try {
+          const res = await apiRequest('/api/v1/dashboard/gc', {
+            method: 'POST',
+          });
+          const beforeMb = safeNumber(res?.beforeRssMb);
+          const afterMb = safeNumber(res?.afterRssMb);
+          const freedMb = safeNumber(res?.freedMb);
+          const flushedCaches = safeNumber(res?.flushedCaches);
+          showToast(
+            `Optimasi selesai: ${beforeMb.toFixed(1)} MB → ${afterMb.toFixed(1)} MB (hemat ${freedMb.toFixed(1)} MB, ${flushedCaches} cache dibersihkan).`,
+            'success',
+          );
+          void refreshAll(false);
+        } catch (err) {
+          if (err.status !== 401) {
+            showToast(`Gagal mengoptimalkan RAM: ${err.message}`, 'error');
+          }
+        } finally {
+          optimizeRamBtn.disabled = false;
+          optimizeRamBtn.textContent = originalText;
+        }
+      });
+    }
+
     el('refreshApiKeysBtn').addEventListener('click', () => {
       void fetchApiKeys(true);
     });

@@ -30,6 +30,15 @@ export const DEFAULT_WEBHOOK_EVENTS: WebhookEventName[] = [
 
 export type MediaMessageType = 'image' | 'document' | 'video' | 'audio';
 
+export interface SessionMemoryMetrics {
+  isActiveSocket: boolean;
+  ramMb: number;
+  stateKb: number;
+  cachedKeys: number;
+  queuedMessages: number;
+  percentOfProcessRss: number;
+}
+
 export interface SessionSummary {
   id: string;
   sessionId: string;
@@ -50,6 +59,7 @@ export interface SessionSummary {
   lastError: string | null;
   createdAt: string;
   updatedAt: string;
+  memory?: SessionMemoryMetrics;
 }
 
 export interface CreateSessionInput {
@@ -77,6 +87,8 @@ export interface SendTextInput {
   externalRef?: string;
   typingDelayMs?: number;
   quotedMessageId?: string;
+  async?: boolean;
+  simulateTyping?: boolean;
 }
 
 export interface SendMediaInput {
@@ -89,6 +101,8 @@ export interface SendMediaInput {
   caption?: string;
   externalRef?: string;
   ptt?: boolean;
+  async?: boolean;
+  simulateTyping?: boolean;
 }
 
 export interface BulkMessageItem {
@@ -140,6 +154,7 @@ export interface SendMessageResult {
   toJid: string;
   status: string;
   externalRef?: string;
+  queued?: boolean;
 }
 
 export interface SendMediaResult extends SendMessageResult {
@@ -156,6 +171,14 @@ export interface ContactCheckResult {
   input: string;
   jid: string;
   exists: boolean;
+}
+
+export interface CompactMemoryResult {
+  beforeRssMb: number;
+  afterRssMb: number;
+  freedMb: number;
+  flushedCaches: number;
+  maxEngineRamMb: number;
 }
 
 export interface SessionStreamEvent {
@@ -188,4 +211,5 @@ export interface ISessionManager {
   checkContacts(sessionId: string, phones: string[]): Promise<ContactCheckResult[]>;
   subscribeEvents(sessionId: string, listener: (ev: SessionStreamEvent) => void): () => void;
   getActiveCount(): number;
+  compactMemoryNow?(): CompactMemoryResult;
 }
