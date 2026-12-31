@@ -1,0 +1,125 @@
+name: Deploy WhatsApp API
+
+on:
+  push:
+    branches: [ master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+env:
+  BUN_VERSION: '1.4.4'
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Install & Test
+        run: |
+          bun install --frozen-lockfile
+          bun run type-check
+          bun test
+          rm -rf node_modules
+          bun install --frozen-lockfile --production
+
+      - name: Deploy to server
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USERNAME: ${{ secrets.SSH_USERNAME }}
+        run: |
+          set -e
+          TARGET_DIR="/var/www/html/wa-api.invoo.id"
+          APP_NAME="whatsapp-api"
+          PORT="3100"
+
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+
+          SSH_OPTS="-i ~/.ssh/deploy_key -o StrictHostKeyChecking=no"
+          REMOTE="$SSH_USERNAME@$SSH_HOST"
+
+          echo "🚀 Deploying $APP_NAME to $TARGET_DIR..."
+          ssh $SSH_OPTS "$REMOTE" "bash -s" <<EOF
+            set -e
+            sudo mkdir -p $TARGET_DIR/logs
+            sudo chown $SSH_USERNAME: $TARGET_DIR
+            # Tanpa MASTER_API_KEY, aplikasi memakai nilai bawaan yang tertulis di repo publik.
+            if ! grep -qE '^MASTER_API_KEY=.+' $TARGET_DIR/.env 2>/dev/null; then
+              echo "❌ $TARGET_DIR/.env belum ada atau MASTER_API_KEY masih kosong."
+              exit 1
+            fi
+          EOF
+
+          for DIR in src public drizzle node_modules; do
+            rsync -az --delete -e "ssh $SSH_OPTS" "$DIR/" "$REMOTE:$TARGET_DIR/$DIR/"
+          done
+          rsync -az -e "ssh $SSH_OPTS" package.json tsconfig.json ecosystem.config.cjs "$REMOTE:$TARGET_DIR/"
+
+          ssh $SSH_OPTS "$REMOTE" "bash -s" <<EOF
+            set -e
+            cd $TARGET_DIR
+            export BUN_INSTALL=$TARGET_DIR/.bun
+            if [ "\$(.bun/bin/bun --version 2>/dev/null)" != "$BUN_VERSION" ]; then
+              echo "📦 Installing Bun $BUN_VERSION..."
+              # SHELL=/bin/sh supaya installer tidak mengubah ~/.bashrc server
+              curl -fsSL https://bun.sh/install | SHELL=/bin/sh bash -s "bun-v$BUN_VERSION"
+            fi
+
+            echo "🗄️ Running database migrations..."
+            .bun/bin/bun run db:migrate
+
+            echo "🔄 Reloading PM2 for $APP_NAME..."
+            sudo pm2 startOrReload ecosystem.config.cjs --only $APP_NAME --update-env
+            sudo pm2 save
+
+            for i in \$(seq 1 15); do
+              if curl -fsS -m 5 http://127.0.0.1:$PORT/health; then
+                echo " ✅ Application is ONLINE!"
+                exit 0
+              fi
+              sleep 2
+            done
+            echo "❌ Application FAILED to start!"
+            sudo pm2 logs $APP_NAME --lines 20 --nostream
+            exit 1
+          EOF
+
+      - name: Remove deploy key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key
+
+      - name: Notify Discord
+        if: always()
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+          AUTHOR: ${{ github.actor }}
+          STATUS: ${{ job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "$DISCORD_WEBHOOK_URL" ]; then
+            echo "DISCORD_WEBHOOK_URL belum diisi, notifikasi dilewati."
+            exit 0
+          fi
+          if [ "$STATUS" = "success" ]; then ICON="✅"; TEXT="ONLINE"; else ICON="❌"; TEXT="GAGAL"; fi
+          CONTENT="$ICON **Server Notification:** Aplikasi **WhatsApp API** telah **$TEXT**!
+
+          **Commit Info:**
+          👤 **Author:** $AUTHOR
+          📝 **Message:** $(printf '%s' "$COMMIT_MSG" | tr '\n' ' ' | cut -c1-300)
+          🔗 **Log:** $RUN_URL"
+          jq -n --arg content "$CONTENT" '{content: $content}' |
+            curl -fsS -H "Content-Type: application/json" -d @- "$DISCORD_WEBHOOK_URL"

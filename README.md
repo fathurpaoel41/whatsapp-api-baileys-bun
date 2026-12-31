@@ -192,6 +192,21 @@ bun run build
 bun run start
 ```
 
+### 6. Deploy Otomatis ke Server (GitHub Actions)
+
+Push ke `master` menjalankan `.github/workflows/deploy.yml`: type-check, test, kirim file lewat SSH, migrasi database, lalu reload PM2. Jika test atau migrasi gagal, versi lama tetap berjalan.
+
+Persiapan, cukup sekali:
+
+1. Isi secret di **Settings > Secrets and variables > Actions**: `SSH_PRIVATE_KEY`, `SSH_HOST`, `SSH_USERNAME`, dan `DISCORD_WEBHOOK_URL` (opsional).
+2. Di server, pastikan ada `pm2`, `rsync`, `curl`, dan `unzip`. Bun dipasang otomatis di folder aplikasi.
+3. Buat database, lalu buat `/var/www/html/wa-api.invoo.id/.env` dari `.env.example`. `MASTER_API_KEY` wajib diisi nilai acak.
+4. Pasang `nginx.conf.example` di Nginx untuk domain `wa-api.invoo.id`, sesuaikan path sertifikatnya, lalu `sudo nginx -t && sudo systemctl reload nginx`. DNS sudah tercakup wildcard `*.invoo.id`.
+
+`HOST`, `PORT`, dan `NODE_ENV` di server diatur `ecosystem.config.cjs` (`127.0.0.1:3100`), bukan `.env`.
+
+> Jangan pakai database yang sama untuk server dan laptop. Keduanya akan memulihkan sesi WhatsApp yang sama dan saling memutuskan koneksi.
+
 ---
 
 ## Autentikasi API
