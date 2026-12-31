@@ -44,6 +44,7 @@ function makeSession(sessionId: string, status: SessionStatus): SessionSummary {
     webhookEvents: [...DEFAULT_WEBHOOK_EVENTS],
     autoReconnect: true,
     metadata: null,
+    expiresAt: null,
     hasQr: status === 'QR_READY',
     lastConnectedAt: status === 'CONNECTED' ? now : null,
     lastDisconnectedAt: null,

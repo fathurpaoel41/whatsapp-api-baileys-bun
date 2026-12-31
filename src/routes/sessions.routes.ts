@@ -8,6 +8,7 @@ import type {
 } from '../types/contracts.ts';
 import { logger } from '../utils/logger.ts';
 import { fail, ok } from '../utils/response.ts';
+import { SESSION_EXPIRY_OPTIONS } from '../utils/session-expiry.ts';
 
 const SESSION_STATUSES = [
   'INITIALIZING',
@@ -17,6 +18,7 @@ const SESSION_STATUSES = [
   'CONNECTED',
   'DISCONNECTED',
   'LOGGED_OUT',
+  'EXPIRED',
 ] as const satisfies readonly SessionStatus[];
 
 const WEBHOOK_EVENT_NAMES = [
@@ -67,6 +69,8 @@ const createSessionSchema = z.object({
   webhookEvents: z.array(webhookEventSchema).optional(),
   autoReconnect: z.boolean().optional(),
   metadata: z.record(z.unknown()).nullable().optional(),
+  expiresIn: z.enum(SESSION_EXPIRY_OPTIONS).optional(),
+  welcomeMessage: z.string().trim().min(1).max(1000).optional(),
 });
 
 const pairSessionSchema = z.object({
@@ -99,6 +103,9 @@ function handleSessionError(c: Context, err: unknown) {
 
   if (errName === 'EngineMemoryLimitError' || (err as { statusCode?: number } | null)?.statusCode === 503) {
     return fail(c, 'ENGINE_MEMORY_LIMIT_REACHED', message, 503);
+  }
+  if (errName === 'SessionExpiredError') {
+    return fail(c, 'SESSION_EXPIRED', message, 409);
   }
   if (errName === 'SessionNotFoundError' || lower.includes('not found')) {
     return fail(c, 'SESSION_NOT_FOUND', message, 404);

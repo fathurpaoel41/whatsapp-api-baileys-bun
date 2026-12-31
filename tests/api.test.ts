@@ -99,6 +99,7 @@ function createMockSessionManager(): ISessionManager {
         webhookEvents: input.webhookEvents ?? [...DEFAULT_WEBHOOK_EVENTS],
         autoReconnect: input.autoReconnect ?? true,
         metadata: input.metadata ?? null,
+        expiresAt: null,
         hasQr: (input.authMethod ?? 'qr') === 'qr',
         lastConnectedAt: null,
         lastDisconnectedAt: null,

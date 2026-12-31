@@ -1,3 +1,4 @@
+import { SESSION_EXPIRY_OPTIONS } from '../utils/session-expiry.ts';
 const sessionIdParam = {
   name: 'sessionId',
   in: 'path',
@@ -86,6 +87,7 @@ export const openApiSpec: Record<string, unknown> = {
           'CONNECTED',
           'DISCONNECTED',
           'LOGGED_OUT',
+          'EXPIRED',
         ],
       },
       AuthMethod: {
@@ -290,6 +292,7 @@ export const openApiSpec: Record<string, unknown> = {
           },
           autoReconnect: { type: 'boolean' },
           metadata: { type: ['object', 'null'], additionalProperties: true },
+          expiresAt: { type: ['string', 'null'], format: 'date-time', description: 'null = tanpa batas masa berlaku' },
           hasQr: { type: 'boolean' },
           memory: { $ref: '#/components/schemas/SessionMemoryMetrics' },
           lastConnectedAt: { type: ['string', 'null'], format: 'date-time' },
@@ -316,6 +319,17 @@ export const openApiSpec: Record<string, unknown> = {
           },
           autoReconnect: { type: 'boolean', default: true },
           metadata: { type: ['object', 'null'], additionalProperties: true },
+          expiresIn: {
+            type: 'string',
+            enum: [...SESSION_EXPIRY_OPTIONS],
+            default: 'never',
+            description: 'Masa berlaku sesi sejak dibuat: 1h-24h, 2d-30d, atau never (tanpa batas)',
+          },
+          welcomeMessage: {
+            type: 'string',
+            maxLength: 1000,
+            description: 'Dikirim sekali ke nomor sesi itu sendiri saat pertama kali tersambung',
+          },
         },
       },
       QrResult: {

@@ -15,6 +15,13 @@
       "when": 1798676244057,
       "tag": "0001_add_api_key_owner_metadata",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798682622415,
+      "tag": "0002_add_session_expires_at",
+      "breakpoints": true
     }
   ]
 }

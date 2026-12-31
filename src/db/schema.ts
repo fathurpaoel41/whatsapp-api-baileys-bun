@@ -54,6 +54,7 @@ export const waSessions = pgTable(
       .default(DEFAULT_WEBHOOK_EVENTS),
     autoReconnect: boolean('auto_reconnect').notNull().default(true),
     metadata: jsonb('metadata').$type<Record<string, unknown>>(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
     lastConnectedAt: timestamp('last_connected_at', { withTimezone: true }),
     lastDisconnectedAt: timestamp('last_disconnected_at', { withTimezone: true }),
     lastError: text('last_error'),

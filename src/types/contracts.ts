@@ -1,3 +1,5 @@
+import type { SessionExpiryOption } from '../utils/session-expiry.ts';
+
 export type SessionStatus =
   | 'INITIALIZING'
   | 'QR_READY'
@@ -5,7 +7,8 @@ export type SessionStatus =
   | 'CONNECTING'
   | 'CONNECTED'
   | 'DISCONNECTED'
-  | 'LOGGED_OUT';
+  | 'LOGGED_OUT'
+  | 'EXPIRED';
 
 export type AuthMethod = 'qr' | 'pairing_code';
 
@@ -53,6 +56,7 @@ export interface SessionSummary {
   webhookEvents: string[];
   autoReconnect: boolean;
   metadata: Record<string, unknown> | null;
+  expiresAt: string | null;
   hasQr: boolean;
   lastConnectedAt: string | null;
   lastDisconnectedAt: string | null;
@@ -73,6 +77,9 @@ export interface CreateSessionInput {
   webhookEvents?: WebhookEventName[];
   autoReconnect?: boolean;
   metadata?: Record<string, unknown> | null;
+  expiresIn?: SessionExpiryOption;
+  /** Dikirim sekali ke nomor sesi itu sendiri saat pertama kali tersambung. */
+  welcomeMessage?: string;
 }
 
 export interface UpdateWebhookInput {

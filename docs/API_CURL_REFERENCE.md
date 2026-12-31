@@ -122,6 +122,41 @@ curl -s -X DELETE "$BASE_URL/api/v1/api-keys/$API_KEY_ID?permanent=true" \
 
 Gateway mendukung **unlimited session** secara dinamis tanpa restart server. Anda juga dapat mengirim autentikasi via `Authorization: Bearer $WA_API_KEY` sebagai alternatif `X-Api-Key`.
 
+### Masa Berlaku Sesi (`expiresIn`)
+
+Tambahkan `expiresIn` saat create session. Masa berlaku dihitung dari waktu sesi dibuat.
+
+| Nilai `expiresIn` | Artinya |
+|---|---|
+| `1h`, `3h`, `6h`, `12h`, `24h` | 1, 3, 6, 12, 24 jam (`24h` = 1 hari) |
+| `2d` s.d. `30d` | 2 sampai 30 hari |
+| `never` | Tanpa batas (default bila field dihilangkan) |
+
+```bash
+# Sesi sementara: berlaku 3 jam sejak dibuat
+curl -s -X POST "$BASE_URL/api/v1/sessions" \
+  -H "X-Api-Key: $WA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{ "sessionId": "promo-3jam", "tenantId": "101", "expiresIn": "3h" }'
+```
+
+Perilaku saat sesi melewati masa berlaku:
+- Sweep berjalan setiap **60 detik**, jadi sesi bisa aktif sampai ±1 menit setelah batas.
+- Socket diputus dan `status` menjadi `EXPIRED` (`lastError`: `Session expired (expiresAt reached)`). Webhook `session.disconnected` dikirim dengan `reason: session_expired`.
+- Auth tetap tersimpan dan perangkat tetap tertaut di HP, tetapi sesi tidak bisa dinyalakan lagi: `POST /restart` dan `POST /pair` mengembalikan **`409 SESSION_EXPIRED`**. Buat sesi baru untuk melanjutkan.
+- Field `expiresAt` di respons sesi berisi waktu kedaluwarsa (ISO 8601), atau `null` bila `never`.
+
+### Notifikasi ke Nomor Sendiri (`welcomeMessage`)
+
+Isi `welcomeMessage` (maks. 1000 karakter) saat create session. Begitu nomor pertama kali tersambung, gateway mengirim teks itu **satu kali** ke nomor sesi itu sendiri.
+
+```bash
+curl -s -X POST "$BASE_URL/api/v1/sessions" \
+  -H "X-Api-Key: $WA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{ "sessionId": "promo-24jam", "expiresIn": "24h", "welcomeMessage": "Nomor ini berhasil terhubung." }'
+```
+
 ### Buat Beberapa Sesi Sekaligus (`POST /api/v1/sessions`)
 
 ```bash

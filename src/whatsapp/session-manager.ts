@@ -11,11 +11,12 @@ import makeWASocket, {
   type WASocket,
   type WAVersion,
 } from 'baileys';
-import { and, desc, eq, isNotNull, ne, type SQL } from 'drizzle-orm';
+import { and, desc, eq, isNotNull, lte, ne, type SQL } from 'drizzle-orm';
 import QRCode from 'qrcode';
 import { env } from '../config/env.ts';
 import { getDb } from '../db/client.ts';
 import { waMessages, waSessions } from '../db/schema.ts';
+import { resolveSessionExpiresAt } from '../utils/session-expiry.ts';
 import {
   DEFAULT_WEBHOOK_EVENTS,
   type AuthMethod,
@@ -73,6 +74,15 @@ const MAX_RECONNECT_DELAY_MS = 30_000;
 const DEFAULT_BULK_MIN_DELAY_MS = 3000;
 const DEFAULT_BULK_MAX_DELAY_MS = 8000;
 
+export class SessionExpiredError extends Error {
+  readonly statusCode = 409;
+
+  constructor(sessionId: string) {
+    super(`Session "${sessionId}" has expired. Create a new session to continue.`);
+    this.name = 'SessionExpiredError';
+  }
+}
+
 export class SessionNotFoundError extends Error {
   readonly statusCode = 404;
 
@@ -107,6 +117,7 @@ export class EngineMemoryLimitError extends Error {
 }
 
 const MEMORY_GOVERNOR_INTERVAL_MS = 10_000;
+const EXPIRY_SWEEP_INTERVAL_MS = 60_000;
 const MEMORY_TIER1_RATIO = 0.7;
 const MEMORY_TIER2_RATIO = 0.85;
 const MEMORY_ADMISSION_HEADROOM_MB = 12;
@@ -134,6 +145,8 @@ interface RuntimeSession {
   callOfferCache: CompactSocketCache;
   credsBytes: number;
   pendingSendCount: number;
+  // ponytail: hanya di memori; hilang jika server restart sebelum QR di-scan.
+  welcomeMessage: string | null;
   startRssDeltaBytes: number;
   lastActivityAt: number;
 }
@@ -439,6 +452,7 @@ export class SessionManager implements ISessionManager {
   private readonly sendQueues = new Map<string, Promise<void>>();
   private cachedVersion: { version: WAVersion; fetchedAt: number } | null = null;
   private memoryGovernorTimer: ReturnType<typeof setInterval> | null = null;
+  private expiryTimer: ReturnType<typeof setInterval> | null = null;
   private isEnforcingMemory = false;
 
   constructor() {
@@ -448,6 +462,11 @@ export class SessionManager implements ISessionManager {
       });
     }, MEMORY_GOVERNOR_INTERVAL_MS);
     this.memoryGovernorTimer.unref?.();
+
+    this.expiryTimer = setInterval(() => {
+      void this.expireDueSessions();
+    }, EXPIRY_SWEEP_INTERVAL_MS);
+    this.expiryTimer.unref?.();
   }
 
   private trimAllSessionCaches(fraction: number): number {
@@ -762,6 +781,7 @@ export class SessionManager implements ISessionManager {
         callOfferCache: new CompactSocketCache(24, 60 * 1000),
         credsBytes: 0,
         pendingSendCount: 0,
+        welcomeMessage: null,
         startRssDeltaBytes: 0,
         lastActivityAt: Date.now(),
       };
@@ -843,6 +863,7 @@ export class SessionManager implements ISessionManager {
         : DEFAULT_WEBHOOK_EVENTS,
       autoReconnect: row.autoReconnect,
       metadata: row.metadata ?? null,
+      expiresAt: row.expiresAt?.toISOString() ?? null,
       hasQr: Boolean(runtime?.qr),
       lastConnectedAt: row.lastConnectedAt?.toISOString() ?? null,
       lastDisconnectedAt: row.lastDisconnectedAt?.toISOString() ?? null,
@@ -889,6 +910,9 @@ export class SessionManager implements ISessionManager {
 
   private async startSocket(sessionId: string): Promise<void> {
     const sessionRow = await this.requireSessionRow(sessionId);
+    if (sessionRow.status === 'EXPIRED') {
+      throw new SessionExpiredError(sessionId);
+    }
     const runtime = this.getOrCreateRuntime(
       sessionId,
       sessionRow.status as SessionStatus,
@@ -1219,6 +1243,21 @@ export class SessionManager implements ISessionManager {
         pushName,
         connectedAt: now.toISOString(),
       });
+
+      const welcomeMessage = runtime.welcomeMessage;
+      if (welcomeMessage && phoneNumber) {
+        runtime.welcomeMessage = null;
+        void this.sendText(sessionId, {
+          to: phoneNumber,
+          text: welcomeMessage,
+          async: false,
+        }).catch((err) => {
+          managerLogger.warn(
+            { sessionId, err },
+            '[SESSION] Gagal mengirim notifikasi ke nomor sendiri',
+          );
+        });
+      }
     }
 
     if (update.connection === 'close') {
@@ -1620,6 +1659,7 @@ export class SessionManager implements ISessionManager {
   }
 
   async restoreSessionsOnBoot(): Promise<void> {
+    await this.expireDueSessions();
     if (!env.WA_AUTO_RESTORE_ON_BOOT) {
       managerLogger.info('WA_AUTO_RESTORE_ON_BOOT is disabled; skipping restore');
       return;
@@ -1635,6 +1675,7 @@ export class SessionManager implements ISessionManager {
           and(
             eq(waSessions.autoReconnect, true),
             ne(waSessions.status, 'LOGGED_OUT'),
+            ne(waSessions.status, 'EXPIRED'),
             isNotNull(waSessions.authCreds),
           ),
         );
@@ -1680,6 +1721,10 @@ export class SessionManager implements ISessionManager {
       clearInterval(this.memoryGovernorTimer);
       this.memoryGovernorTimer = null;
     }
+    if (this.expiryTimer) {
+      clearInterval(this.expiryTimer);
+      this.expiryTimer = null;
+    }
 
     const sessionIds = Array.from(this.runtimes.keys());
     managerLogger.info(
@@ -1711,6 +1756,7 @@ export class SessionManager implements ISessionManager {
         webhookEvents: input.webhookEvents ?? DEFAULT_WEBHOOK_EVENTS,
         autoReconnect: input.autoReconnect ?? true,
         metadata: input.metadata ?? null,
+        expiresAt: resolveSessionExpiresAt(input.expiresIn),
         status: 'INITIALIZING',
       })
       .returning();
@@ -1719,6 +1765,8 @@ export class SessionManager implements ISessionManager {
       throw new Error(`Failed to create session "${input.sessionId}".`);
     }
 
+    this.getOrCreateRuntime(created.sessionId, 'INITIALIZING').welcomeMessage =
+      input.welcomeMessage ?? null;
     await this.startSocket(created.sessionId);
     const refreshed = await this.fetchSessionRow(created.sessionId);
     return this.toSessionSummary(refreshed ?? created);
@@ -1825,6 +1873,64 @@ export class SessionManager implements ISessionManager {
       phoneNumber: normalizedPhone,
       pairingCode,
     };
+  }
+
+  // Sweep berkala: sesi yang melewati expiresAt diputus socketnya dan ditandai EXPIRED.
+  // Auth tetap disimpan (tidak logout), jadi perangkat tetap tertaut di HP.
+  async expireDueSessions(): Promise<number> {
+    let due: { sessionId: string }[] = [];
+    try {
+      due = await getDb()
+        .select({ sessionId: waSessions.sessionId })
+        .from(waSessions)
+        .where(
+          and(
+            isNotNull(waSessions.expiresAt),
+            lte(waSessions.expiresAt, new Date()),
+            ne(waSessions.status, 'EXPIRED'),
+          ),
+        );
+    } catch (err) {
+      managerLogger.warn({ err }, 'Unable to check session expiry (DB may be unavailable)');
+      return 0;
+    }
+
+    for (const { sessionId } of due) {
+      try {
+        await this.expireSession(sessionId);
+      } catch (err) {
+        managerLogger.warn({ sessionId, err }, 'Failed to expire session');
+      }
+    }
+    return due.length;
+  }
+
+  private async expireSession(sessionId: string): Promise<void> {
+    await this.stopRuntime(sessionId);
+    this.getOrCreateRuntime(sessionId).status = 'EXPIRED';
+
+    const now = new Date();
+    const [updated] = await getDb()
+      .update(waSessions)
+      .set({
+        status: 'EXPIRED',
+        lastDisconnectedAt: now,
+        lastError: 'Session expired (expiresAt reached)',
+        updatedAt: now,
+      })
+      .where(eq(waSessions.sessionId, sessionId))
+      .returning();
+
+    if (updated) {
+      this.emitSessionEvent(updated, 'session.disconnected', {
+        status: 'EXPIRED',
+        reason: 'session_expired',
+      });
+    }
+    managerLogger.info(
+      { sessionId },
+      'Session expired: socket stopped, auth kept (restart is blocked)',
+    );
   }
 
   async restartSession(sessionId: string): Promise<SessionSummary> {
