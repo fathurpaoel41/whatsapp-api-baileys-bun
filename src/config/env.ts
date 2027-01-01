@@ -18,6 +18,10 @@ const envSchema = z.object({
 
   MASTER_API_KEY: z.string().min(1).default('dev-master-api-key'),
 
+  USERNAME: z.string().optional().default(''),
+  PASSWORD: z.string().optional().default(''),
+  SESSION_TTL_SECONDS: z.coerce.number().int().min(60).max(2592000).default(86400),
+
   DATABASE_URL: z.string().optional().default(''),
   DB_HOST: z.string().default('localhost'),
   DB_PORT: z.coerce.number().int().min(1).max(65535).default(5432),

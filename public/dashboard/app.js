@@ -1,7 +1,6 @@
 (() => {
   'use strict';
 
-  const STORAGE_KEY = 'wa_api_key';
   const AUTO_REFRESH_MS = 5000;
   const QR_POLL_MS = 2500;
   const SESSION_ID_RE = /^[a-zA-Z0-9_-]{3,100}$/;
@@ -27,7 +26,8 @@
   };
 
   const state = {
-    apiKey: '',
+    authenticated: false,
+    user: null,
     activeTab: 'overview',
     autoRefresh: true,
     refreshTimer: null,
@@ -190,11 +190,7 @@
   // ---------- API Client ----------
 
   async function apiRequest(path, options = {}, config = {}) {
-    const key = config.apiKeyOverride !== undefined ? config.apiKeyOverride : state.apiKey;
     const headers = new Headers(options.headers || {});
-    if (key) {
-      headers.set('X-Api-Key', key);
-    }
     if (options.body && !headers.has('Content-Type')) {
       headers.set('Content-Type', 'application/json');
     }
@@ -202,6 +198,7 @@
     const res = await fetch(path, {
       ...options,
       headers,
+      credentials: 'same-origin',
       cache: 'no-store',
     });
 
@@ -213,7 +210,7 @@
     }
 
     if (res.status === 401 && !config.skipAuthModal) {
-      openApiKeyModal('API Key tidak valid atau sesi autentikasi ditolak (401).');
+      handleUnauthenticated('Sesi login Anda telah berakhir. Silakan masuk kembali.');
       const err = new Error(payload?.error?.message || 'Autentikasi gagal (401)');
       err.status = 401;
       throw err;
@@ -230,54 +227,77 @@
     return payload && 'data' in payload ? payload.data : payload;
   }
 
-  // ---------- API Key Modal ----------
+  // ---------- Dashboard Login ----------
 
-  function loadStoredApiKey() {
-    try {
-      return window.localStorage.getItem(STORAGE_KEY) || '';
-    } catch {
-      return '';
-    }
+  function updateUserDisplay() {
+    const username = state.user?.username || '';
+    const userPill = el('authUserPill');
+    const userLabel = el('authUserLabel');
+    const sidebarUser = el('sidebarUsername');
+
+    if (userLabel) userLabel.textContent = username || '—';
+    if (userPill) userPill.classList.toggle('hidden', !username);
+    if (sidebarUser) sidebarUser.textContent = username || '—';
   }
 
-  function saveStoredApiKey(key) {
-    try {
-      if (key) {
-        window.localStorage.setItem(STORAGE_KEY, key);
+  function showLoginScreen(errorMessage = '') {
+    const overlay = el('loginOverlay');
+    const shell = el('appShell');
+    const errorEl = el('loginError');
+    const usernameInput = el('loginUsername');
+    const passwordInput = el('loginPassword');
+
+    if (shell) shell.classList.add('hidden');
+    if (overlay) overlay.classList.remove('hidden');
+
+    if (passwordInput) passwordInput.value = '';
+
+    if (errorEl) {
+      if (errorMessage) {
+        errorEl.textContent = errorMessage;
+        errorEl.classList.remove('hidden');
       } else {
-        window.localStorage.removeItem(STORAGE_KEY);
+        errorEl.textContent = '';
+        errorEl.classList.add('hidden');
       }
-    } catch {
-      // ignore storage errors
     }
+
+    window.setTimeout(() => {
+      if (usernameInput && !usernameInput.value) {
+        usernameInput.focus();
+      } else if (passwordInput) {
+        passwordInput.focus();
+      }
+    }, 40);
   }
 
-  function openApiKeyModal(errorMessage = '') {
-    const modal = el('apiKeyModal');
-    const closeBtn = el('closeApiKeyModalBtn');
-    const clearBtn = el('clearApiKeyBtn');
-    const input = el('apiKeyInput');
-    const errorEl = el('apiKeyError');
+  function showDashboardApp() {
+    const overlay = el('loginOverlay');
+    const shell = el('appShell');
+    const errorEl = el('loginError');
 
-    const hasKey = Boolean(state.apiKey);
-    closeBtn.classList.toggle('hidden', !hasKey);
-    clearBtn.classList.toggle('hidden', !hasKey);
-    input.value = state.apiKey;
-
-    if (errorMessage) {
-      errorEl.textContent = errorMessage;
-      errorEl.classList.remove('hidden');
-    } else {
+    if (errorEl) {
       errorEl.textContent = '';
       errorEl.classList.add('hidden');
     }
-
-    modal.classList.remove('hidden');
-    window.setTimeout(() => input.focus(), 40);
+    if (overlay) overlay.classList.add('hidden');
+    if (shell) shell.classList.remove('hidden');
+    updateUserDisplay();
   }
 
-  function closeApiKeyModal() {
-    el('apiKeyModal').classList.add('hidden');
+  function handleUnauthenticated(errorMessage = '') {
+    state.authenticated = false;
+    state.user = null;
+    stopAutoRefresh();
+    stopLiveConnectPoll();
+    if (typeof closeQrModal === 'function' && el('qrModal') && !el('qrModal').classList.contains('hidden')) {
+      closeQrModal();
+    }
+    if (typeof closeTestMsgModal === 'function' && el('testMsgModal') && !el('testMsgModal').classList.contains('hidden')) {
+      closeTestMsgModal();
+    }
+    updateUserDisplay();
+    showLoginScreen(errorMessage);
   }
 
   // ---------- Navigation ----------
@@ -308,7 +328,7 @@
       }, 30);
     }
 
-    if (tabId === 'api-keys' && state.apiKey) {
+    if (tabId === 'api-keys' && state.authenticated) {
       void fetchApiKeys(false);
     }
   }
@@ -986,7 +1006,7 @@
   // ---------- Data Loading ----------
 
   async function refreshTrafficOnly() {
-    if (!state.apiKey) return;
+    if (!state.authenticated) return;
     try {
       const qs = new URLSearchParams({ range: state.trafficRange });
       if (state.trafficSessionId) qs.set('sessionId', state.trafficSessionId);
@@ -1006,7 +1026,7 @@
   }
 
   async function refreshAll(showErrorToast = false) {
-    if (!state.apiKey || state.isRefreshing) return;
+    if (!state.authenticated || state.isRefreshing) return;
     state.isRefreshing = true;
 
     const refreshBtn = el('manualRefreshBtn');
@@ -1052,9 +1072,9 @@
 
   function startAutoRefresh() {
     stopAutoRefresh();
-    if (!state.autoRefresh || !state.apiKey) return;
+    if (!state.autoRefresh || !state.authenticated) return;
     state.refreshTimer = window.setInterval(() => {
-      if (state.apiKey && !document.hidden) {
+      if (state.authenticated && !document.hidden) {
         void refreshAll(false);
       }
     }, AUTO_REFRESH_MS);
@@ -1143,7 +1163,7 @@
     if (state.watchingTimer || state.watchingConnecting.size === 0) return;
 
     const tick = async () => {
-      if (!state.apiKey || state.watchingConnecting.size === 0) {
+      if (!state.authenticated || state.watchingConnecting.size === 0) {
         stopConnectingWatcher();
         return;
       }
@@ -1304,7 +1324,7 @@
     let inFlight = false;
 
     const timer = window.setInterval(async () => {
-      if (inFlight || !state.apiKey) return;
+      if (inFlight || !state.authenticated) return;
       attempts += 1;
       inFlight = true;
 
@@ -1558,7 +1578,7 @@
       tbody.innerHTML = `
         <tr>
           <td colspan="6" class="table-empty">
-            Manajemen API Key memerlukan <code>MASTER_API_KEY</code>. Ganti kunci melalui tombol <strong>API Key</strong> di bilah atas.
+            Manajemen API Key memerlukan akses admin (login dashboard) atau <code>MASTER_API_KEY</code>.
           </td>
         </tr>
       `;
@@ -1644,7 +1664,7 @@
   }
 
   async function fetchApiKeys(showErrorToast = false) {
-    if (!state.apiKey) return;
+    if (!state.authenticated) return;
     const refreshBtn = el('refreshApiKeysBtn');
     if (refreshBtn) refreshBtn.disabled = true;
 
@@ -1795,56 +1815,85 @@
       void refreshAll(true);
     });
 
-    // API Key modal
-    el('openApiKeyBtn').addEventListener('click', () => openApiKeyModal());
-    el('closeApiKeyModalBtn').addEventListener('click', () => closeApiKeyModal());
-
-    el('clearApiKeyBtn').addEventListener('click', () => {
-      state.apiKey = '';
-      saveStoredApiKey('');
-      stopAutoRefresh();
-      closeApiKeyModal();
-      openApiKeyModal('API Key telah dihapus. Masukkan key baru untuk melanjutkan.');
+    // Password visibility toggle on login screen
+    el('toggleLoginPasswordBtn').addEventListener('click', () => {
+      const input = el('loginPassword');
+      const eyeOpen = el('eyeIconOpen');
+      const eyeClosed = el('eyeIconClosed');
+      const isHidden = input.type === 'password';
+      input.type = isHidden ? 'text' : 'password';
+      eyeOpen.classList.toggle('hidden', isHidden);
+      eyeClosed.classList.toggle('hidden', !isHidden);
+      el('toggleLoginPasswordBtn').setAttribute(
+        'aria-label',
+        isHidden ? 'Sembunyikan password' : 'Tampilkan password',
+      );
     });
 
-    el('apiKeyForm').addEventListener('submit', async (ev) => {
+    // Login form submit
+    el('loginForm').addEventListener('submit', async (ev) => {
       ev.preventDefault();
-      const input = el('apiKeyInput');
-      const errorEl = el('apiKeyError');
-      const saveBtn = el('saveApiKeyBtn');
-      const candidate = input.value.trim();
+      const usernameInput = el('loginUsername');
+      const passwordInput = el('loginPassword');
+      const errorEl = el('loginError');
+      const submitBtn = el('loginSubmitBtn');
+      const username = usernameInput.value.trim();
+      const password = passwordInput.value;
 
-      if (!candidate) {
-        errorEl.textContent = 'API Key wajib diisi.';
+      if (!username || !password) {
+        errorEl.textContent = 'Username dan password wajib diisi.';
         errorEl.classList.remove('hidden');
         return;
       }
 
-      saveBtn.disabled = true;
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Memeriksa...';
       errorEl.classList.add('hidden');
 
       try {
-        await apiRequest(
-          '/api/v1/dashboard/overview',
-          {},
-          { apiKeyOverride: candidate, skipAuthModal: true },
+        const data = await apiRequest(
+          '/api/v1/auth/login',
+          {
+            method: 'POST',
+            body: JSON.stringify({ username, password }),
+          },
+          { skipAuthModal: true },
         );
-        state.apiKey = candidate;
-        saveStoredApiKey(candidate);
+        state.authenticated = true;
+        state.user = data?.user || { username, role: 'admin' };
+        passwordInput.value = '';
         setApiKeysForbidden(false);
-        closeApiKeyModal();
-        showToast('Autentikasi berhasil. Memuat dashboard...', 'success');
+        showDashboardApp();
+        showToast(`Selamat datang, ${state.user.username}!`, 'success');
         await refreshAll(true);
         startAutoRefresh();
       } catch (err) {
-        errorEl.textContent =
-          err.status === 401
-            ? 'API Key tidak valid. Pastikan MASTER_API_KEY atau wapi_live_... benar.'
-            : `Gagal memvalidasi API Key: ${err.message}`;
+        errorEl.textContent = err.message || 'Username atau password salah.';
         errorEl.classList.remove('hidden');
       } finally {
-        saveBtn.disabled = false;
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Masuk';
       }
+    });
+
+    // Logout button
+    el('logoutBtn').addEventListener('click', async () => {
+      const btn = el('logoutBtn');
+      btn.disabled = true;
+      try {
+        await apiRequest('/api/v1/auth/logout', { method: 'POST' }, { skipAuthModal: true });
+      } catch {
+        // Proceed with clearing client state even if logout request fails
+      } finally {
+        btn.disabled = false;
+      }
+      state.sessions = [];
+      state.apiKeys = [];
+      state.perSessionTotals = [];
+      state.lastTrafficData = null;
+      state.lastOverviewData = null;
+      handleUnauthenticated('');
+      showToast('Anda telah keluar dari dashboard.', 'info');
     });
 
     // Traffic chart controls
@@ -2206,26 +2255,25 @@
       if (ev.key !== 'Escape') return;
       if (!el('qrModal').classList.contains('hidden')) closeQrModal();
       if (!el('testMsgModal').classList.contains('hidden')) closeTestMsgModal();
-      if (!el('apiKeyModal').classList.contains('hidden') && state.apiKey) closeApiKeyModal();
     });
   }
 
   // ---------- Init ----------
 
-  function init() {
+  async function init() {
     el('newSessionId').value = randomSessionId();
     bindEvents();
 
-    const storedKey = loadStoredApiKey();
-    if (!storedKey) {
-      updateDbStatusPill(null, 'Menunggu API Key');
-      openApiKeyModal();
-      return;
+    try {
+      const me = await apiRequest('/api/v1/auth/me', {}, { skipAuthModal: true });
+      state.authenticated = true;
+      state.user = me?.user || null;
+      showDashboardApp();
+      void refreshAll(true);
+      startAutoRefresh();
+    } catch {
+      handleUnauthenticated('');
     }
-
-    state.apiKey = storedKey;
-    void refreshAll(true);
-    startAutoRefresh();
   }
 
   if (document.readyState === 'loading') {

@@ -50,6 +50,7 @@ export function createDashboardUiRoutes() {
   const app = new Hono();
 
   app.get('/', () => serveAsset(ASSETS.html));
+  app.get('/login', (c) => c.redirect('/dashboard'));
   app.get('/index.html', () => serveAsset(ASSETS.html));
   app.get('/styles.css', () => serveAsset(ASSETS.css));
   app.get('/app.js', () => serveAsset(ASSETS.js));
