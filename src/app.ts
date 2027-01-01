@@ -3,6 +3,7 @@ import { cors } from 'hono/cors';
 import { createApiKeyAuth, type AuthVariables } from './middleware/auth.ts';
 import { openApiSpec, renderSwaggerDocsHtml } from './openapi/spec.ts';
 import { createApiKeyRoutes } from './routes/api-keys.routes.ts';
+import { createAuthRoutes } from './routes/auth.routes.ts';
 import { createDashboardUiRoutes } from './routes/dashboard-ui.routes.ts';
 import { createDashboardApiRoutes } from './routes/dashboard.routes.ts';
 import { createHealthRoutes } from './routes/health.routes.ts';
@@ -25,6 +26,7 @@ function isQuietPollingRequest(method: string, path: string, status: number): bo
     path === '/favicon.ico' ||
     path === '/dashboard' ||
     path.startsWith('/dashboard/') ||
+    path === '/api/v1/auth/me' ||
     path === '/api/v1/dashboard/overview' ||
     path === '/api/v1/dashboard/traffic' ||
     path === '/api/v1/sessions'
@@ -63,12 +65,15 @@ export function createApp(deps?: CreateAppDeps) {
   });
 
   app.get('/', (c) => c.redirect('/dashboard'));
+  app.get('/login', (c) => c.redirect('/dashboard'));
   app.get('/favicon.ico', (c) => c.body(null, 204));
   app.route('/dashboard', createDashboardUiRoutes());
   app.route('/health', createHealthRoutes(manager));
   app.get('/openapi.json', (c) => c.json(openApiSpec));
   app.get('/docs', (c) => c.html(renderSwaggerDocsHtml()));
   app.get('/swagger', (c) => c.redirect('/docs'));
+
+  app.route('/api/v1/auth', createAuthRoutes());
 
   const api = new Hono<{ Variables: AuthVariables }>();
   api.use('*', createApiKeyAuth({ skipDbAuth: deps?.skipDbAuth }));
